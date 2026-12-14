@@ -1,97 +1,82 @@
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 692484a8..0346de04 100644
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -270,6 +270,13 @@ elseif(STRATA_ENABLE_CUDA)
-     if(_base LESS 60)
-       message(WARNING "Building for sm_${_base} (Maxwell): community-tested on one reporter's Quadro M6000 only, "
-                       "no native half-precision arithmetic, CUDA 12.x toolkit required (docs/OLDER_GPUS.md).")
-+      # Maxwell: the weight-stationary experts (moe_ws*.cu) assemble f16x2 PTX - moe_ws_down.cu's own
-+      # hfma2 / hadd2 / h2sum helpers - which ptxas needs sm_53 or newer to build, so an arch-52
-+      # nvcc pass fails there.  The WS path only ever runs where every visible GPU is cc 6.0
-+      # (moe_ws.hpp's own gate), so below sm_60 the build leaves the kernels out entirely: prefill.cpp
-+      # keeps its no-WS stubs (no STRATA_PREFILL_WS below) and the experts go through MMQ / Q6K, as on
-+      # the reporter's 0.1.44.1 M6000 build.
-+      set(_strata_ws_skip ON)
-     endif()
-     # #220 / #224: RTX 50 engines built with CUDA 12.8 crashed in the prompt path on Linux (13.0 and newer did not)
-     if(_base GREATER_EQUAL 120 AND CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
-@@ -2151,7 +2158,7 @@ if(STRATA_NATIVE_EXPERTS)
-     add_library(strata_mmq STATIC src/prefill/moe_mmq.cu src/prefill/moe_fused.cu src/prefill/moe_fused_iq.cu
-                 src/prefill/mmq_nvfp4_w4a8.cu
-                 src/prefill/ggml_cuda_host.cu ${_strata_quantize_cu})
--    if(STRATA_EXPERIMENTAL_SM60 AND NOT STRATA_HIP_GFX906)
-+    if(STRATA_EXPERIMENTAL_SM60 AND NOT STRATA_HIP_GFX906 AND NOT _strata_ws_skip)
-       # GP100 (sm_60): a resident layer's experts weight-stationary, one launch per product (moe_ws.hpp; opt-in at
-       # run time, STRATA_MMQ_WS=1, and only where every visible GPU is cc 6.0)
-       target_sources(strata_mmq PRIVATE src/prefill/moe_ws.cu src/prefill/moe_ws_gu_iq2.cu src/prefill/moe_ws_gu_iq3.cu
-@@ -2298,7 +2305,7 @@ if(STRATA_NATIVE_EXPERTS)
-     endif()
-     target_link_libraries(strata_prefill PUBLIC strata_mmq)
-     target_compile_definitions(strata_prefill PUBLIC STRATA_PREFILL_MMQ=1 STRATA_PREFILL_FUSED=1)
--    if(STRATA_EXPERIMENTAL_SM60 AND NOT STRATA_HIP_GFX906)
-+    if(STRATA_EXPERIMENTAL_SM60 AND NOT STRATA_HIP_GFX906 AND NOT _strata_ws_skip)
-       # the weight-stationary experts (moe_ws.hpp) are in strata_mmq: the prompt path may take them (STRATA_MMQ_WS=1)
-       target_compile_definitions(strata_prefill PUBLIC STRATA_PREFILL_WS=1)
-     endif()
-@@ -2334,7 +2341,7 @@ if(STRATA_NATIVE_EXPERTS)
-       target_link_libraries(prefill_mmq_scatter_test PRIVATE strata_mmq ggml-base ${_strata_gpu_runtime_target})
-       add_test(NAME prefill_mmq_scatter_test COMMAND prefill_mmq_scatter_test)
-       set_tests_properties(prefill_mmq_scatter_test PROPERTIES TIMEOUT 120)
--      if(STRATA_EXPERIMENTAL_SM60)
-+      if(STRATA_EXPERIMENTAL_SM60 AND NOT _strata_ws_skip)
-         # mmq::swiglu_quant: swiglu + the down product's q8_1 rows in one kernel against the two, byte for byte
-         add_executable(prefill_swiglu_quant_test tests/cuda/prefill_swiglu_quant_test.cpp)
-         target_link_libraries(prefill_swiglu_quant_test PRIVATE strata_mmq ggml-base ${_strata_gpu_runtime_target})
-diff --git a/packaging/package_engine.py b/packaging/package_engine.py
-index 4d61fc5a..d9048768 100644
---- a/packaging/package_engine.py
-+++ b/packaging/package_engine.py
-@@ -175,7 +175,10 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
-         raise SystemExit(f"unknown backend {backend!r}")
-     if backend != "cpu" and not archs:
-         raise SystemExit(f"a {backend} package needs at least one --arch (sm_86, gfx1201, ...)")
--    if backend == "cuda" and variant == "cuda12" and not any(a in ("sm_60", "sm_61", "sm_70") for a in archs):
-+    # local Maxwell port (local/maxwell.patch, our local/Dockerfile): it knowingly packages a
-+    # cuda12 engine for sm_52 Maxwell cards, so an sm_52 arch passes; the upstream check below is
-+    # kept for every other build (it still refuses a cuda12 package built for sm_75 and up only)
-+    if backend == "cuda" and variant == "cuda12" and "sm_52" not in archs and not any(a in ("sm_60", "sm_61", "sm_70") for a in archs):
-         # #3503: the cuda12 package is what the feed and docs/DOCKER.md offer to GTX 10 / P100 / V100; one built for
-         # sm_75 and up starts a restart loop on those cards ("this PC's GPU is sm_60")
-         raise SystemExit("refusing to package the cuda12 engine without sm_60, sm_61 or sm_70: it is the Pascal and Volta build "
-diff --git a/setup.py b/setup.py
-index bd59a306..159112aa 100644
---- a/setup.py
-+++ b/setup.py
-@@ -1658,7 +1658,10 @@ def experimental_sm60() -> bool:
- 
- 
- def sm60_card(arch) -> bool:
--    return 60 <= int(arch) <= 70
-+    # Experimental CUDA 12 builds: Maxwell sm_52, Pascal sm_60/61,
-+    # and Volta sm_70.
-+    arch = int(arch)
-+    return arch == 52 or 60 <= arch <= 70
- 
- 
- def maxwell_card(arch) -> bool:
-diff --git a/src/core/device.cu b/src/core/device.cu
-index 5c59554b..9d3cb887 100644
---- a/src/core/device.cu
-+++ b/src/core/device.cu
-@@ -306,11 +306,11 @@ DeviceInfo device_info(int ordinal) {
-     d.arch = base_arch(p.gcnArchName);
-     if (const std::string why = arch_problem(p, ordinal); !why.empty()) throw CudaError(why, -1);
- #else
--    // #236: the experimental build (-DSTRATA_EXPERIMENTAL_SM60=ON: Pascal sm_60, Volta sm_70) runs on the cards it
--    // was built for - refusing them below 7.5 there made the flag useless; the release engine keeps 7.5
-+    // #236: the experimental build (-DSTRATA_EXPERIMENTAL_SM60=ON: Maxwell sm_52, Pascal sm_60, Volta sm_70) runs
-+    // on the cards it was built for - refusing them below 7.5 there made the flag useless; the release engine keeps 7.5
+diff --git a/engine/src/core/device.cu b/engine/src/core/device.cu
+index 5c59554bc..a41f8ae79 100644
+--- a/engine/src/core/device.cu
++++ b/engine/src/core/device.cu
+@@ -309,8 +309,10 @@ DeviceInfo device_info(int ordinal) {
+     // #236: the experimental build (-DSTRATA_EXPERIMENTAL_SM60=ON: Pascal sm_60, Volta sm_70) runs on the cards it
+     // was built for - refusing them below 7.5 there made the flag useless; the release engine keeps 7.5
  #if defined(STRATA_EXPERIMENTAL_SM60)
 -    constexpr int kMinCc = 60;
 -    const char* const kNeed = "6.0 or newer (this is the experimental Pascal / Volta build)";
++    // local Maxwell port: CMake admits sm_52 (#3218, docs/OLDER_GPUS.md), so the runtime
++    // floor must admit it too, or an engine built for 52 refuses itself at start.
 +    constexpr int kMinCc = 52;
 +    const char* const kNeed = "5.2 or newer (this is the experimental Maxwell / Pascal / Volta build)";
  #else
      constexpr int kMinCc = 75;
      const char* const kNeed = "7.5 or newer (RTX 20 / 30 / 40 / 50 series)";
+diff --git a/engine/src/kernels/cuda/vhead_bitplane.cu b/engine/src/kernels/cuda/vhead_bitplane.cu
+index d77b03edb..e7e6d0e7d 100644
+--- a/engine/src/kernels/cuda/vhead_bitplane.cu
++++ b/engine/src/kernels/cuda/vhead_bitplane.cu
+@@ -443,6 +443,22 @@ __global__ void repack_q45_k_tiled_kernel(const uint8_t* __restrict__ src, uint2
+     }
+ }
+ 
++// local Maxwell port: atomicAdd on a double (here a __shared__ accumulator) needs sm_60;
++// below it use the standard 64-bit CAS loop. The adds are the same IEEE doubles and this
++// accumulation is already unordered across threads, so nothing about the result changes.
++__device__ inline void strata_atomic_add_double(double* addr, double val) {
++#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 600)
++    unsigned long long* as_ull = reinterpret_cast<unsigned long long*>(addr);
++    unsigned long long old = *as_ull, assumed;
++    do {
++        assumed = old;
++        old = atomicCAS(as_ull, assumed, __double_as_longlong(__longlong_as_double(assumed) + val));
++    } while (assumed != old);
++#else
++    atomicAdd(addr, val);
++#endif
++}
++
+ __global__ void vhead_prep_kernel(const Q81Block* __restrict__ xq, int n_in, int T,
+                                   float* __restrict__ x_norm, float* __restrict__ x_norm_sb,
+                                   float* __restrict__ x_sum, int32_t* __restrict__ d_max_lo,
+@@ -477,7 +493,7 @@ __global__ void vhead_prep_kernel(const Q81Block* __restrict__ xq, int n_in, int
+         }
+         x_sum[(size_t) t * nb32 + b] = (float) s * dx;
+         const int grp = b / bpg;
+-        atomicAdd(&s_grp[grp], (double) dx * (double) dx * (double) q_sq);
++        strata_atomic_add_double(&s_grp[grp], (double) dx * (double) dx * (double) q_sq);
+     }
+     __syncthreads();
+     if (tid == 0) {
+diff --git a/terminal/setup.py b/terminal/setup.py
+index 6db9eadfc..8a117c923 100644
+--- a/terminal/setup.py
++++ b/terminal/setup.py
+@@ -2150,7 +2150,9 @@ def experimental_sm60() -> bool:
+ 
+ 
+ def sm60_card(arch) -> bool:
+-    return 60 <= int(arch) <= 70
++    # local Maxwell port: admit sm_52 (Maxwell) alongside Pascal / Volta; this is the
++    # launch path's gate for "run the experimental CUDA 12 engine on this card".
++    return 52 <= int(arch) <= 70
+ 
+ 
+ def maxwell_card(arch) -> bool:
+diff --git a/tools/packaging/package_engine.py b/tools/packaging/package_engine.py
+index df72672fd..b51036171 100644
+--- a/tools/packaging/package_engine.py
++++ b/tools/packaging/package_engine.py
+@@ -193,7 +193,8 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
+         raise SystemExit(f"unknown backend {backend!r}")
+     if backend != "cpu" and not archs:
+         raise SystemExit(f"a {backend} package needs at least one --arch (sm_86, gfx1201, ...)")
+-    if backend == "cuda" and variant == "cuda12" and shape != shape_engine.LING32_SHAPE and not any(a in ("sm_60", "sm_61", "sm_70") for a in archs):
++    if backend == "cuda" and variant == "cuda12" and shape != shape_engine.LING32_SHAPE and not any(a in ("sm_52", "sm_60", "sm_61", "sm_70") for a in archs):
++        # local Maxwell port: sm_52 is admitted here (CUDA 12.9 build, -DSTRATA_EXPERIMENTAL_SM60=ON)
+         # #3503: the cuda12 package is what the feed and docs/DOCKER.md offer to GTX 10 / P100 / V100; one built for
+         # sm_75 and up starts a restart loop on those cards ("this PC's GPU is sm_60")
+         # (not for the Ling-3.2-Air engine: it is built for Turing (sm_75) and newer, so its CUDA 12 package has no Pascal / Volta card to restart-loop on)

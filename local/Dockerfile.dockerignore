@@ -1,0 +1,43 @@
+# Ignore list for local/Dockerfile (Docker's rule: an ignore file named after the -f file,
+# i.e. local/Dockerfile.dockerignore). Based on upstream's
+# tools/docker/Dockerfile.src.dockerignore at v0.2.30, with local/ KEPT: this port's stage 1
+# COPYs local/maxwell.patch and stage 2 applies it inside /src.
+.git
+
+# local Python environment (rebuilt in the image)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# upstream's staging leftovers from the pre-v0.2.x port: never used by this Dockerfile
+terminal-src/
+
+# terminal/setup.py outputs and downloads (the built engine, packs, models, logs). Not /engine/:
+# that is the engine's source (the built one goes to /terminal/engine/, .gitignore says the same),
+# and a build without it cannot compile.
+/terminal/engine/
+/terminal/engine-sycl/
+/terminal/engine-cuda12/
+/engine-sycl/
+/engine-cuda12/
+/build/
+/build*/
+/dist/
+/packs/
+/mtp/
+/models/
+/Strata-data/
+/data/install/
+/data/state/
+/data/home/
+/data/Strata-data/
+engine/third_party/llama.cpp/
+terminal/third_party/llama.cpp/
+engine/third_party/*.zip
+*.done
+*.log
+strata-*.json
+strata-*.txt
+run-*.sh
+run-*.bat

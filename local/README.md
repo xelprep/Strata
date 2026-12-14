@@ -1,103 +1,182 @@
 # Local Maxwell (sm_52) build — not upstream
 
 This folder holds the changes that run Strata on an older NVIDIA Maxwell card
-(compute capability 5.2). They are deliberately **not** upstreamed: they live
-only on our fork (xelprep/Strata), tracked on `main`. Upstream never has a
-`local/` path — checked 2026-10-31: no commit of Niko1221/Strata ever touched
-one — so pulling upstream changes into the fork never conflicts with this
-folder. One fork-only commit does end fast-forward syncs: from now on,
-`git pull --ff-only upstream/main` stops working; take a real merge instead
-(never conflicts, upstream has no `local/` paths), or rebase the fork commit
-onto the new upstream:
+(compute capability 5.2). They stay out of upstream: they live only on our fork
+(xelprep/Strata), on `main`, under `local/`. Upstream never has a `local/` path,
+so pulling upstream changes in never conflicts with this folder — one known
+exception at the v0.2.30 sync, the root `.dockerignore` (upstream deleted it;
+see "What changed at the v0.2.30 sync").
 
-    git fetch upstream
-    git merge upstream/main            # merge commit, conflict-free
-    git push origin main               # the fork carries upstream + local/
+Status as of the v0.2.30 sync (2026-12-14): `maxwell.patch` is four hunks in
+four files, 82 lines; four of the old patch's nine hunks (all of the
+`CMakeLists.txt` ones) are **dropped, obsolete** — see below.
 
-GitHub's own Sync-fork button no longer works (a fork with commits upstream
-lacks cannot be synced from GitHub), so keep the fork synced this way. The
-patch itself stays data: upstream still changing the patched files only
-matters at image build — `patch -p1 --dry-run` is checked there, and the
-regenerate recipe below is the way back if it ever fails.
+## How it works: the four gates a stock upstream still has
 
-## How it works
+| File (v0.2.30 path) | What it admits | Why upstream still needs it |
+|---|---|---|
+| `engine/src/core/device.cu` | runtime floor `kMinCc` 60 → 52 in the `STRATA_EXPERIMENTAL_SM60` build | CMake admits sm_52 (#3218) and `docs/OLDER_GPUS.md` advertises an sm_52 source build, but the compiled-in check still throws "needs compute capability 6.0 or newer" on the card the build was made for. Upstream bug: the documented sm_52 path cannot start |
+| `engine/src/kernels/cuda/vhead_bitplane.cu` | compiles `vhead_prep_kernel` below sm_60 | **found by the v0.2.30 build, 2026-12-14:** line 480 does `atomicAdd` on a `__shared__ double`, and `atomicAdd(double*)` needs sm_60 — nvcc: "no instance of overloaded function \"atomicAdd\" matches the argument list". Every other arch-sensitive path in this file is gated (`STRATA_VHEAD_SM80`), this one is not. The patch routes arch < 600 through the standard 64-bit `atomicCAS` loop: same IEEE adds, and that accumulator was already unordered across threads |
+| `terminal/setup.py` | `sm60_card()` admits arch 52 | it is the launch path's gate: `int(arch) < 75 and not (sm60_card(arch) and experimental_sm60())` refuses the card, so Control never selects the CUDA 12 engine for a Maxwell |
+| `tools/packaging/package_engine.py` | a `variant=cuda12` engine package may carry `sm_52` machine code | the #3503 feed guard refuses to package a cuda12 build without sm_60/61/70. Our image packages its own engine component, so the guard has to know sm_52 is deliberate. The guard's condition gained a `shape != LING32_SHAPE` clause since the old patch |
 
-- `maxwell.patch` — the changes upstream still lacks (as of the pull on
-  2026-10-31, v0.2.9): `src/core/device.cu` (the experimental build's runtime floor —
-  upstream's #3218 put the sm_52 floor in CMake but left the runtime check at
-  6.0, so a stock v0.2.9 engine built for 52 refuses itself at start) and
-  `setup.py` (`sm60_card` must admit 52, or the Terminal's launch path calls a
-  Maxwell card "not supported" — upstream's `maxwell_card`/`maxwell_note` only
-  print a warning and stop). It carries a third file now, `CMakeLists.txt`:
-  the 2026-11-01 sm_52 docker build died in `moe_ws_down.cu` with 400 ptxas
-  errors, "Feature 'f16 arithemetic and compare instructions' requires .target
-  sm_53 or higher" — the new 0.1.55 experimental build's weight-stationary
-  experts emit packed half-precision PTX (`hfma2`/`hadd2`/`h2sum`), which the
-  desktop Maxwell (sm_52, unlike sm_53) cannot assemble or execute. Upstream
-  never compiled those kernels below sm_60, so this hit our build first. The
-  patch's arch loop marks below-sm_60 CUDA builds (`set(_strata_ws_skip ON)`)
-  and the three `moe_ws` blocks — kernels, `STRATA_PREFILL_WS`, tests — skip:
-  `prefill.cpp` keeps its no-WS stubs, the experts go through MMQ / Q6K as on
-  the reporter's 0.1.44.1 M6000 build, and the WS path asks for a cc 6.0 card
-  at run time anyway. Pascal (60) and Volta (70) builds keep everything.
-- `Dockerfile` — a port of upstream's **new** source-build Dockerfile (upstream
-  rewrote it on 2026-10-26: three stages, the engine shipped as an engine
-  component package in `/opt/strata/components/engine`, entrypoint moved to
-  `docker/entrypoint.sh`, root `docker-entrypoint.sh` deleted). Maxwell tweaks
-  kept: CUDA 12.9 base image, `CUDA_ARCHITECTURES=52` (upstream's own loop now
-  turns `-DSTRATA_EXPERIMENTAL_SM60=ON` on by itself for archs below 75), the
-  patch applied in stage 1 (engine sources) AND stage 2 (so the Terminal bundle
-  carries the patched setup.py), `BUILD_VISION=0` as in upstream's CUDA 12 recipe.
-  The old single-stage BUILD.json stamp flow is gone.
+Upstream parts we no longer patch (they arrived upstream, or the code is gone):
 
-## Build (on the PC the card is in)
+- **Arch policy** is now in `engine/cmake/backends/cuda.cmake`, not the root
+  `CMakeLists.txt`: `_base LESS 52` is a fatal error, sm_52 prints
+  "Building for sm_${_base} (Maxwell): community-tested on one reporter's
+  Quadro M6000 only" and continues, and `STRATA_EXPERIMENTAL_SM60` is turned on
+  by the build line for any arch below 75. Nothing to patch.
+- **The weight-stationary experts are deleted upstream.** The four CMake hunks
+  of the 2026-11-02 patch existed because `moe_ws_down.cu` emitted packed-half
+  PTX (`hfma2`/`hadd2`) that ptxas refuses below sm_53. In v0.2.30 only
+  `engine/include/strata/prefill/moe_ws.hpp` is left and no build file compiles
+  it, so the skip has nothing to skip. Experts now go through
+  `moe_fused.cu` / `moe_fused_iq.cu`, which carry their own
+  `__CUDA_ARCH__ >= 800 / >= 750` branches, and `prefill/kernels.cu` has
+  `STRATA_EXPERIMENTAL_SM60` and `__CUDA_ARCH__ < 700` paths of its own.
 
-    git pull                              # origin = our fork: carries upstream + local/
-    cp local/Dockerfile Dockerfile        # the local image layer
-    # stage 2 of the port reads terminal-src/ (upstream's staged layout): the Terminal's
-    # sources plus two more paths - local/maxwell.patch itself and src/core/device.cu,
-    # the file the patch's third hunk edits, because stage 2 applies the patch inside
-    # /src and patch fails on a hunk whose file is missing (upstream's own list alone
-    # does not carry them, and terminal-src/ is deliberately NOT docker-ignored)
-    mkdir -p terminal-src
-    git ls-files -z -- packaging bin strata.py strata_control strata_cli serve requirements.txt requirements-monitor.txt docs/MANAGEMENT_PROTOCOL.md docs/TERMINAL_LAUNCH.md data bench/prompts/standard-v1 setup.py ref/load.py CMakeLists.txt local/maxwell.patch src/core/device.cu ':(glob)tools/**/*.py' | tar --null -T - -cf - | tar -xf - -C terminal-src
-    docker build -t strata-maxwell --build-arg CUDA_ARCHITECTURES=52 \
-                 --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
+## What changed at the v0.2.30 sync
 
-Stage 1's COPY lists the engine's files (not `COPY . .`), so an edit to the Dockerfile, this
-README, terminal-src staging or the Terminal stage keeps the compiled sm_52 engine in the
-layer cache - only stage 2 runs again. A `git pull` that touches the engine sources
-(naturally) recompiles it. If stage 2's apt stops on a network slip, the split install layers
-let a rerun continue from the layer that already has python3/ca-certificates.
+- Fork base was `c62d5e3` (2026-10-31, v0.2.9). Upstream is at v0.2.30, engine
+  `project(strata VERSION 0.1.79)` — 6,464 commits later. The tree was split
+  into `engine/ terminal/ tools/ app/ notices/`.
+- Old paths → new: `setup.py` → `terminal/setup.py`;
+  `src/core/device.cu` → `engine/src/core/device.cu`;
+  `packaging/package_engine.py` → `tools/packaging/package_engine.py`;
+  the source-build Dockerfile → `tools/docker/Dockerfile.src`; docker assets →
+  `tools/docker/` (entrypoint, healthcheck, wrapper, compose examples).
+- Upstream deleted the root `.dockerignore` and moved to a per-Dockerfile ignore
+  (`tools/docker/Dockerfile.src.dockerignore`). This port has its own,
+  `local/Dockerfile.dockerignore`, which Docker picks up automatically for
+  `-f local/Dockerfile` and **keeps `local/` in the context** (stage 1 COPYs
+  `local/maxwell.patch`, stage 2 applies it).
+- `local/Dockerfile` is a port of the new `tools/docker/Dockerfile.src`; every
+  delta is marked `# MAXWELL:`. Compare on the next sync with
+  `diff -u tools/docker/Dockerfile.src local/Dockerfile`.
+  Added for the port: build-arg `COMPILE=0` (configure only — see Build), the
+  per-folder stage-1 COPY list (upstream uses `COPY . .`), and
+  `BUILD_VISION=0 BUILD_HY4=0 BUILD_INKLING=0 BUILD_LING32=0` plus
+  `-DSTRATA_BUILD_HY4_FLASH=OFF`: those shape runners and the picture reader are
+  built for newer architectures upstream validates, and their CMake scripts pull
+  in tensor-core sources we do not want on sm_52.
+- The configure line carries
+  `-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_SKIP_BUILD_RPATH=OFF '-DCMAKE_INSTALL_RPATH=$ORIGIN'`,
+  which upstream's `Dockerfile.src` does **not** pass. Its own packaging scripts do
+  (`tools/packaging/build_cuda_linux.sh:40`, `build_split_cuda.sh:23`) and
+  `tools/packaging/elf_check.py` requires it: without those flags the linked engine
+  keeps a RUNPATH pointing into the build container's CUDA folder and
+  `package_engine.py` refuses the package ("looks for libraries in a folder of the
+  build machine, so a PC without them would not start it"). Found by the v0.2.30
+  build; the same failure would hit anyone building upstream's `Dockerfile.src`.
+- The old `terminal-src/` staging dance is gone: it existed because the port had
+  to stage files the root `.dockerignore` hid. With a per-Dockerfile ignore list
+  and explicit COPY lists there is nothing to stage, and stage 2 keeps
+  `COPY . /src/` exactly like upstream.
+- Stage 1 applies the patch with
+  `git apply --include='engine/*' --include='tools/*'`, **not** `patch -p1`:
+  stage 1's file set deliberately omits `terminal/setup.py` (so a Terminal-only
+  upstream change does not recompile the engine), and a whole-file `patch -p1`
+  dies on the hunk whose file is not in the stage. Ubuntu's `patch` has no
+  `--exclude`. Stage 2 (full context) applies the whole patch with `patch -p1`.
 
-The Dockerfile applies `local/maxwell.patch` during the build, so the patch must
-stay in sync with the checkout it applies to. If `patch -p1 < local/maxwell.patch`
-fails during a build, upstream changed one of the patched files: regenerate the
-patch against the new checkout:
+## Sync flow (and how the fork stays updated on GitHub)
 
-    git checkout -- setup.py src/core/device.cu CMakeLists.txt packaging/package_engine.py   # if needed
-    git --no-pager diff -- setup.py src/core/device.cu CMakeLists.txt packaging/package_engine.py > local/maxwell.patch
+GitHub's "Sync fork" button cannot be used: the fork carries commits upstream
+does not have. Keep the remote and merge by hand.
 
-(Regenerate all four patched files — the Dockerfile changes live in
-`local/Dockerfile` itself, not in the patch.)
+    git remote add upstream https://github.com/Niko1221/Strata.git   # once
+    git fetch upstream --tags
+    git rev-parse 'v0.2.30^{commit}'   # the commit behind the tag: 68d642db5... (a bare
+                                       # `git rev-parse v0.2.30` shows the annotated tag object)
+    git merge v0.2.30                 # TAGS merge by bare name: --tags puts them in refs/tags,
+                                      # there is no refs/remotes/upstream/<tag>; the `upstream/`
+                                      # prefix is only for branches (git merge upstream/main)
+    # if the fetch says "would clobber existing tag": git fetch upstream --force --tags
+    # one conflict expected: DELETED by upstream / MODIFIED by us: .dockerignore
+    git rm .dockerignore              # take upstream's deletion; local/Dockerfile.dockerignore replaces it
+    git commit                        # finish the merge
+    docker build -f local/Dockerfile --target engine-build --build-arg COMPILE=0 .   # patch + configure check
+    git push origin main
 
-## After an upstream pull
+`git push` is what updates the fork on GitHub; nothing on github.com needs to be
+clicked. Merge a tag rather than `main` when you want the build to be
+reproducible; `main` moves ~100 commits a day.
 
-The engine comes from the docker build now (stage 1 packages it for the image),
-not from a BUILD.json stamp: after a pull that touches the engine sources,
-rebuild the image (`docker build` recompiles the sm_52 engine once); the model
-files, the prepared pack and the install config on the `/data` volume are never
-touched. A pull that only touches the Terminal (docs, packaging, serve/) keeps
-stage 1 in the cache and reruns just the Terminal stage.
+## Build
 
-Checked against the 2026-10-31 pull (v0.2.9): the regenerated 97-line, four-file
-patch applies with no rejected hunks (`patch -p1 --dry-run`). The card PC's build
-of 2026-11-01 died in stage 1 with the `moe_ws_down.cu` ptxas errors above; the
-CMake skip is that build's fix. The same card build then died at its packaging step
-with `refusing to package the cuda12 engine without sm_60, sm_61 or sm_70` - `packaging/package_engine.py`'s
-feed guard (#3503): a `variant=cuda12` package is what the feed offers Pascal / Volta
-cards, so it must carry that machine code; our port knowingly packages a Maxwell
-`cuda12` build, so the patch admits an `sm_52` arch there too (the guard keeps refusing
-any other cuda12 arch mix). Rerun the `docker build` on the card PC: it should now reach
-stage 1's end (if more arch-52 compile errors show up, report them - upstream's Maxwell
-note, docs/OLDER_GPUS.md #3218, invites running reports).
+    git pull
+    # 1. the 2-minute check: patch applies, CMake accepts arch 52 (prints the
+    #    "Building for sm_52 (Maxwell)" warning), no compile
+    docker build -f local/Dockerfile --target engine-build --build-arg COMPILE=0 .
+    # 2. the real build (engine + Terminal + runtime image)
+    docker build -t strata-maxwell:0.2.30 -f local/Dockerfile \
+        --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
+
+Run with `local/compose.yml` (copy `local/compose.env.example` to `local/.env`,
+and put `local/.env` in `.gitignore`).
+
+What each failure means:
+
+- `git apply --check ...` fails → upstream moved a hunk. Regenerate (below).
+- `refusing to package the cuda12 engine without sm_60, sm_61 or sm_70` → the
+  #3503 guard moved or changed again: re-anchor hunk 4 in
+  `tools/packaging/package_engine.py`.
+- the engine starts and exits with "needs compute capability 6.0 or newer" →
+  hunk 1 (device.cu) did not apply, or a different component package got picked.
+- the Terminal calls the card "not supported" / never picks the CUDA 12 engine →
+  hunk 3 (`sm60_card`).
+- `no instance of overloaded function "atomicAdd" matches the argument list` in a
+  device compile → hunk 2's pattern: an sm_60+ atomic or intrinsic in a kernel that
+  is not arch-gated. Wrap it in a `__CUDA_ARCH__ < 600` branch (CAS loop, or the
+  `__ldg`/`__match_any_sync` guard style the rest of the file uses).
+- `refusing to package: a program or library looks for libraries in a folder of the
+  build machine (RUNPATH / RPATH)` → the three `CMAKE_*RPATH*` configure flags are
+  missing from stage 1's cmake line.
+- ptxas errors in stage 1 (the 2026-11-01 failure mode: "Feature 'f16 arithemetic
+  and compare instructions' requires .target sm_53 or higher") → an upstream
+  kernel that is not arch-gated. Do not paper over it locally: post the exact
+  file + error. `docs/OLDER_GPUS.md` invites Maxwell run reports, and upstream
+  gates these paths properly elsewhere, so it is a one-liner for them.
+
+## Regenerate the patch after a sync that moved a hunk
+
+    # edit the four files by hand against the new checkout (see the table above), then:
+    git --no-pager diff -- engine/src/core/device.cu engine/src/kernels/cuda/vhead_bitplane.cu \
+        terminal/setup.py tools/packaging/package_engine.py > local/maxwell.patch
+    git checkout -- engine/src/core/device.cu engine/src/kernels/cuda/vhead_bitplane.cu \
+        terminal/setup.py tools/packaging/package_engine.py
+    patch -p1 --dry-run --fuzz=0 < local/maxwell.patch     # four "checking file" lines, exit 0
+
+Make **all four** edits before exporting the diff and reset only afterwards:
+exporting between edits silently yields a partial patch (happened 2026-12-14 — a
+46-line patch that had lost the `vhead_bitplane.cu` hunk).
+
+Do not carry a `.rej`-applied patch forward; a hunk that applies at fuzz 2+
+against changed code may be patching the wrong function.
+
+## Verified / not verified
+
+Verified 2026-12-14 on the build box (4 cores / 5 GB, no GPU), against a clean
+`v0.2.30` checkout — not on the card:
+
+- the 82-line four-file patch applies with `patch -p1 --fuzz=0` and
+  `git apply --check`, no rejected hunks;
+- every `COPY` source in `local/Dockerfile` exists in `v0.2.30`;
+- the stage-1 subset (`git apply --include='engine/*' --include='tools/*'`)
+  applies inside the stage's file set;
+- `docker build --target engine-build --build-arg COMPILE=0` completes inside
+  `nvidia/cuda:12.9.2-devel-ubuntu24.04`: patch applied, CMake configured
+  `arch 52-real;52-virtual`, printed upstream's sm_52 Maxwell warning;
+- **the whole stage 1 passes: `--build-arg COMPILE=1` compiles all 150 objects
+  (383 s — the sm_52 path compiles far less kernel code than arch 70+ builds, so a
+  small GPU-less box is enough), links `strata`, `collect_libs.py` copies 3 CUDA
+  libraries, `package_engine.py` builds the component and `--verify` plus
+  `binary_deps.py` accept it.** Two real bugs were found only by running this:
+  the `vhead_bitplane.cu` double-`atomicAdd` (hunk 2) and the missing RPATH flags.
+  Spot-compiling the riskiest objects first (see `sm52_spotcheck.md`) is still the
+  cheap first probe, but it did not catch either of those — run the full stage 1
+  before the card PC ever sees a build.
+
+Not verified here: first start and decode on the card (the eGPU PC), and the
+Terminal's own engine selection. That is the last step on the P52.

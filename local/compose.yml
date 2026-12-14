@@ -1,0 +1,44 @@
+# Strata server, Maxwell (sm_52) build from our fork — local/compose.yml
+#
+#   cp local/compose.env.example local/.env   # edit the key first
+#   docker compose -f local/compose.yml --env-file local/.env up -d
+#   docker compose -f local/compose.yml logs -f
+#
+# Image: the one local/Dockerfile builds (strata-maxwell:0.2.30). The old image keeps
+# working if you leave STRATA_IMAGE pointing at it — the /data volume is shared, so
+# flipping STRATA_IMAGE is also the rollback path.
+#
+# Host needs: NVIDIA driver >= 575.51 (CUDA 12 engines) + NVIDIA Container Toolkit.
+services:
+  strata:
+    image: ${STRATA_IMAGE:-strata-maxwell:0.2.30}
+    container_name: strata
+    restart: unless-stopped
+    ports:
+      - "${STRATA_BIND:-0.0.0.0}:${STRATA_PORT:-8080}:8080"   # API_KEY is mandatory on a LAN address
+    environment:
+      FAMILY: ${FAMILY:-qwen}                # qwen = Qwen3.8-Flash-Next (ISTA-DASLab packs)
+      MODEL: ${MODEL:-IQ3_S}
+      CONTEXT: ${CONTEXT:-196608}
+      DRAFTING: ${DRAFTING:-auto}            # auto: use the MTP drafter already in /data, never fetch at start
+      PARALLEL: ${PARALLEL:-}                # empty: fit to the card (12 GiB Maxwell: one slot)
+      VISION: ${VISION:-off}
+      TUNE: ${TUNE:-skip}
+      API_KEY: ${API_KEY:-}                  # empty: one is made on first start (docker exec strata strata launch --show-key)
+    volumes:
+      - strata-data:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ulimits:
+      memlock: { soft: -1, hard: -1 }        # the engine pins tens of GB of RAM (64 GB host: fine)
+    shm_size: 2gb
+    stop_grace_period: 2m
+
+volumes:
+  strata-data:
+    name: strata-data                        # the volume your current container already uses; rename if yours differs
