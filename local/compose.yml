@@ -1,32 +1,62 @@
 # Strata server, Maxwell (sm_52) build from our fork — local/compose.yml
 #
-#   cp local/compose.env.example local/.env   # edit the key first
+# This mirrors how the P52 (Lenovo + GTX Titan X 12 GB over eGPU) actually runs it:
+# host networking, one GPU, no memory cap. Every setting below is an entrypoint variable
+# of the v0.2.30 image (tools/docker/entrypoint.sh lists them; names match `strata launch`).
+#
+#   cp local/compose.env.example local/.env   # put the key there, not in this file
 #   docker compose -f local/compose.yml --env-file local/.env up -d
 #   docker compose -f local/compose.yml logs -f
 #
-# Image: the one local/Dockerfile builds (strata-maxwell:0.2.30). The old image keeps
-# working if you leave STRATA_IMAGE pointing at it — the /data volume is shared, so
-# flipping STRATA_IMAGE is also the rollback path.
+# Image: the one local/Dockerfile builds. The previous image keeps working as long as you
+# do not remove it — the /data volume is shared, so pointing STRATA_IMAGE back at it (in
+# local/.env) is the whole rollback: ~20 s of downtime in either direction.
 #
 # Host needs: NVIDIA driver >= 575.51 (CUDA 12 engines) + NVIDIA Container Toolkit.
 services:
   strata:
     image: ${STRATA_IMAGE:-strata-maxwell:0.2.30}
     container_name: strata
-    restart: unless-stopped
-    ports:
-      - "${STRATA_BIND:-0.0.0.0}:${STRATA_PORT:-8080}:8080"   # API_KEY is mandatory on a LAN address
-    environment:
-      FAMILY: ${FAMILY:-qwen}                # qwen = Qwen3.8-Flash-Next (ISTA-DASLab packs)
-      MODEL: ${MODEL:-IQ3_S}
-      CONTEXT: ${CONTEXT:-196608}
-      DRAFTING: ${DRAFTING:-auto}            # auto: use the MTP drafter already in /data, never fetch at start
-      PARALLEL: ${PARALLEL:-}                # empty: fit to the card (12 GiB Maxwell: one slot)
-      VISION: ${VISION:-off}
-      TUNE: ${TUNE:-skip}
-      API_KEY: ${API_KEY:-}                  # empty: one is made on first start (docker exec strata strata launch --show-key)
+    restart: always
+
+    # The entrypoint starts `strata launch --access lan --port 8080`, which already binds every
+    # address inside the container's namespace: with host networking that is the host's
+    # interfaces, so n8n and Hermes reach it at <host>:8080 and a `ports:` stanza here would be
+    # ignored. No key, no service beyond loopback — API_KEY is what makes LAN serving safe.
+    network_mode: host
+
+    ulimits:
+      memlock: { soft: -1, hard: -1 }       # the engine pins tens of GB of RAM; without this it warns and unloads
+    shm_size: 2gb
+    stop_grace_period: 2m                   # STOPSIGNAL is SIGTERM: the model drains on `docker compose restart`
+
+    # Do NOT add mem_limit / deploy.resources.limits.memory: the entrypoint plans from
+    # /proc/meminfo (the host's RAM) and loads tens of GB, so a capped container gets OOM-killed.
+    # It warns about exactly that when a limit is set.
     volumes:
-      - strata-data:/data
+      - strata-data:/data                   # first start renames /data/models, /data/packs, /data/mtp into
+                                            # /data/Strata-data (a rename inside the volume: no copy, no
+                                            # re-download). If it STOPS instead, set MODEL_PATH to the folder
+                                            # holding the shards — never ALLOW_DOWNLOAD=1.
+
+    environment:
+      FAMILY: ${FAMILY:-qwen}               # qwen = Qwen3.8-Flash-Next (ISTA-DASLab packs)
+      MODEL: ${MODEL:-IQ3_S}                # the qwen family offers Q2_0, IQ2_XS, IQ3_XXS, IQ3_S; bigger
+                                            # files are the unsloth/ family (see local/README.md)
+      CONTEXT: ${CONTEXT:-196608}
+      DRAFTING: ${DRAFTING:-auto}           # auto = the drafter already in /data, and it never downloads at a start
+      VISION: ${VISION:-off}                # this port builds with BUILD_VISION=0: no picture reader to run
+      TUNE: ${TUNE:-skip}                   # skip for the first start; then quick once (up to ~20 min per preset),
+                                            # after that it says "already tuned" and reuses the result (RETUNE=1 to redo)
+      KV: ${KV:-}                           # empty = the image's choice. int8 | q4_0 | k8v4 shrink the 196608-token
+                                            # conversation memory (RAM) at some long-range accuracy cost
+      PARALLEL: ${PARALLEL:-}               # empty: fit to the card (one 12 GiB Maxwell: one slot)
+      PRESET: ${PRESET:-docker}             # the settings above are saved into this preset in /data
+      API_KEY: ${API_KEY:-}                 # 16+ characters or the entrypoint says so; empty = one is generated
+                                            # and kept in /data (docker exec strata strata launch --show-key)
+      # STRATA_SET="KEY=VALUE ..."          # advanced engine settings, passed straight to `strata launch --set`
+      # GPU=0                               # pin the card by number if the eGPU ever enumerates oddly
+
     deploy:
       resources:
         reservations:
@@ -34,11 +64,12 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-    ulimits:
-      memlock: { soft: -1, hard: -1 }        # the engine pins tens of GB of RAM (64 GB host: fine)
-    shm_size: 2gb
-    stop_grace_period: 2m
+            # one card, pinned by UUID instead of count (survives re-plugging / re-enumeration;
+            # `nvidia-smi --query-gpu=uuid,Name --format=csv,noheader` prints it):
+            # - driver: nvidia
+            #   device_ids: ['GPU-da144e14-e43f-f841-8c5d-c8f034b0dc33']
+            #   capabilities: [gpu]
 
 volumes:
   strata-data:
-    name: strata-data                        # the volume your current container already uses; rename if yours differs
+    name: strata-data                       # the name the running container already uses; check `docker volume ls`
