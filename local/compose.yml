@@ -43,12 +43,14 @@ services:
       FAMILY: ${FAMILY:-qwen}               # qwen = Qwen3.8-Flash-Next (ISTA-DASLab packs)
       MODEL: ${MODEL:-IQ3_S}                # the qwen family offers Q2_0, IQ2_XS, IQ3_XXS, IQ3_S; bigger
                                             # files are the unsloth/ family (see local/README.md)
-      CONTEXT: ${CONTEXT:-196608}
+      CONTEXT: ${CONTEXT:-262144}
       DRAFTING: ${DRAFTING:-auto}           # auto = the drafter already in /data, and it never downloads at a start
-      VISION: ${VISION:-off}                # this port builds with BUILD_VISION=0: no picture reader to run
+      VISION: ${VISION:-on}                 # the image ships the CPU picture reader; below 24 GB of VRAM
+                                            # upstream runs the reader on the CPU anyway (a few s per
+                                            # picture, no VRAM). The GPU reader is not built for this card.
       TUNE: ${TUNE:-skip}                   # skip for the first start; then quick once (up to ~20 min per preset),
                                             # after that it says "already tuned" and reuses the result (RETUNE=1 to redo)
-      KV: ${KV:-}                           # empty = the image's choice. int8 | q4_0 | k8v4 shrink the 196608-token
+      KV: ${KV:-}                           # empty = the image's choice. int8 | q4_0 | k8v4 shrink the 262144-token
                                             # conversation memory (RAM) at some long-range accuracy cost
       PARALLEL: ${PARALLEL:-}               # empty: fit to the card (one 12 GiB Maxwell: one slot)
       PRESET: ${PRESET:-docker}             # the settings above are saved into this preset in /data

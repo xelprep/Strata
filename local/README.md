@@ -62,10 +62,19 @@ Upstream parts we no longer patch (they arrived upstream, or the code is gone):
   `diff -u tools/docker/Dockerfile.src local/Dockerfile`.
   Added for the port: build-arg `COMPILE=0` (configure only — see Build), the
   per-folder stage-1 COPY list (upstream uses `COPY . .`), and
-  `BUILD_VISION=0 BUILD_HY4=0 BUILD_INKLING=0 BUILD_LING32=0` plus
-  `-DSTRATA_BUILD_HY4_FLASH=OFF`: those shape runners and the picture reader are
-  built for newer architectures upstream validates, and their CMake scripts pull
-  in tensor-core sources we do not want on sm_52.
+  `BUILD_HY4=0 BUILD_INKLING=0 BUILD_LING32=0` plus
+  `-DSTRATA_BUILD_HY4_FLASH=OFF`: those shape runners are built for newer
+  architectures upstream validates and their CMake scripts pull in tensor-core
+  sources we do not want on sm_52. The picture reader is different: we build it,
+  but as the CPU tower — same ARG block keeps `BUILD_VISION=1` and the vision
+  configure drops upstream's `-DSTRATA_VISION_CUDA=ON`/CUDA-arch flags. The
+  default tower is portable AVX2 C++ with runtime kernel dispatch (verified
+  compiling 17/17 on the same CUDA base image, linking only system libs), and
+  upstream runs the CPU reader on any card below 24 GB anyway — the 12 GB Titan
+  X is exactly that case. BUILD.json records `"vision_reader": "cpu"` instead of
+  `vision_archs`, and the package call passes `--allow-stale-vision` because
+  that guard exists to catch GPU-compiled readers missing an arch; a CPU tower
+  has no GPU kernel to go stale.
 - The configure line carries
   `-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_SKIP_BUILD_RPATH=OFF '-DCMAKE_INSTALL_RPATH=$ORIGIN'`,
   which upstream's `Dockerfile.src` does **not** pass. Its own packaging scripts do
@@ -101,8 +110,12 @@ Upstream parts we no longer patch (they arrived upstream, or the code is gone):
   qsa / dflash2 / gdn paths). Audited the changed `.cu/.cuh` files: these
   arrive with `__CUDA_ARCH__ >= 610/700/800/890/900` branches and fallbacks
   (q4lite routes every `__dp4a` through a `q4_dp4a` wrapper), and our build
-  line still keeps `BUILD_HY4=BUILD_INKLING=BUILD_LING32=BUILD_VISION=0`.
+  line still keeps `BUILD_HY4=BUILD_INKLING=BUILD_LING32=0`.
   Confirmed by the full stage-1 compile below.
+- Vision follow-up (same day): the port now ships the CPU picture reader —
+  `BUILD_VISION=1` with the CUDA flags removed from the vision configure,
+  `VISION=on` default in compose (see the delta notes above). Verify after a
+  start: `/health` says `"images": true`, and the model answers an image turn.
 - `terminal/setup.py` gained `maxwell_card()`/`maxwell_note()` (#3218): setup
   tells Maxwell owners the engine must be built from source and quotes the
   M6000 report (~22 t/s, 1-bit Qwen3.8-Flash-Next). Informational only —

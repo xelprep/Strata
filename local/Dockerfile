@@ -49,6 +49,8 @@ COPY tools/ tools/
 COPY notices/ notices/
 COPY terminal/requirements.txt terminal/requirements-build.txt terminal/
 COPY terminal/tools/iq_fixture.py terminal/tools/
+# MAXWELL VISION: the CPU picture reader builds in stage 1, so its sources join the COPY list.
+COPY terminal/tools/vision/ terminal/tools/vision/
 COPY local/maxwell.patch local/maxwell.patch
 
 # MAXWELL: the local changes upstream still lacks (local/README.md lists them and the regenerate
@@ -64,10 +66,15 @@ RUN git apply --check --include='engine/*' --include='tools/*' local/maxwell.pat
 # by itself for any arch below 75 (engine/cmake/backends/cuda.cmake), and CMake prints its
 # "Building for sm_52 (Maxwell)" warning, which is what we want to see in this build.
 ARG CUDA_ARCHITECTURES=52
-# MAXWELL: the picture reader and the extra shape runners (strata-hy4, strata-inkling, strata-ling32)
-# are built for newer architectures upstream validates; a Maxwell build leaves them out. Their
-# CMake scripts also read tool sources and tensor-core paths that are not sm_52 targets.
-ARG BUILD_VISION=0
+# MAXWELL: the extra shape runners (strata-hy4, strata-inkling, strata-ling32) are built for
+# newer architectures upstream validates; a Maxwell build leaves them out. Their CMake scripts
+# also read tool sources and tensor-core paths that are not sm_52 targets.
+# MAXWELL VISION: the picture reader IS built, but as the CPU tower (STRATA_VISION_CUDA stays
+# OFF). Upstream's Dockerfile.src configures the CUDA variant, whose sources carry tensor-core
+# paths; the default tower is portable AVX2 C++ with runtime kernel dispatch and compiles clean
+# on this base (17/17 targets on 12.9.2-devel-ubuntu24.04, links only libstdc++/libm/libgcc/libc).
+# Upstream runs the CPU reader on any card below 24 GB anyway — the 12 GB Titan X is that case.
+ARG BUILD_VISION=1
 ARG BUILD_HY4=0
 ARG BUILD_INKLING=0
 ARG BUILD_LING32=0
@@ -103,7 +110,7 @@ RUN set -e; [ "$COMPILE" = "1" ] || { echo "COMPILE=0: configure only, stopping 
     /venv/bin/cmake --build build --target $targets -j "$(nproc)"; \
     if [ "$BUILD_VISION" = "1" ]; then \
       /venv/bin/cmake -G Ninja -S terminal/tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release \
-          -DSTRATA_VISION_CUDA=ON -DSTRATA_PORTABLE=ON "-DCMAKE_CUDA_ARCHITECTURES=${real};${last}-virtual"; \
+          -DSTRATA_PORTABLE=ON; \
       /venv/bin/cmake --build build-vision --target strata-vision -j "$(nproc)"; \
     fi
 
@@ -113,6 +120,11 @@ RUN set -e; [ "$COMPILE" = "1" ] || { echo "COMPILE=0: configure only, stopping 
 COPY terminal/strata_control/ terminal/strata_control/
 
 # MAXWELL: skipped entirely when COMPILE=0 (no binaries to stage or verify).
+# MAXWELL VISION: --allow-stale-vision is deliberate. package_engine's guard wants BUILD.json
+# vision_archs to cover the package's sm_NN so a GPU-compiled reader can never hit "device
+# kernel image is invalid" on a card it was not built for; our reader is the CPU tower and
+# carries no GPU code at all, so there is no kernel to go stale. Upstream CUDA packages
+# always stamp vision_archs; ours says "vision_reader": "cpu" instead.
 RUN set -e; [ "$COMPILE" = "1" ] || exit 0; \
     mkdir -p /stage /engine /shapes; \
     cp build/strata /stage/; \
@@ -121,14 +133,14 @@ RUN set -e; [ "$COMPILE" = "1" ] || exit 0; \
     ver="${ENGINE_VERSION:-$(sed -n 's/^[[:space:]]*project([^)]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p' engine/CMakeLists.txt | head -1)}"; \
     cudafull=$(nvcc --version | sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1); cudamajor=${cudafull%%.*}; \
     if [ "$cudamajor" = 13 ]; then mindriver=580.65; else mindriver=575.51; fi; \
-    vision_archs=""; [ -f /stage/strata-vision ] && vision_archs=", \"vision_archs\": \"$CUDA_ARCHITECTURES\""; \
-    echo "{\"version\": \"$ver\", \"source\": \"docker build (maxwell port)\", \"archs\": \"$CUDA_ARCHITECTURES\", \"cuda\": \"$cudamajor\", \"portable\": true${vision_archs}}" > /stage/BUILD.json; \
+    vision_note=""; [ -f /stage/strata-vision ] && vision_note=", \"vision_reader\": \"cpu\""; \
+    echo "{\"version\": \"$ver\", \"source\": \"docker build (maxwell port)\", \"archs\": \"$CUDA_ARCHITECTURES\", \"cuda\": \"$cudamajor\", \"portable\": true${vision_note}}" > /stage/BUILD.json; \
     python3 tools/packaging/collect_libs.py --binary build/strata --search /usr/local/cuda/lib64 --out /stage --also 'libcublasLt.so*'; \
     archs=""; for a in $(echo "$CUDA_ARCHITECTURES" | tr ';,' '  '); do archs="$archs --arch sm_$a"; done; \
     last=$(echo "$CUDA_ARCHITECTURES" | tr ';,' '  ' | awk '{print $NF}'); \
     python3 tools/packaging/package_engine.py --src /stage --backend cuda --version "$ver" --out /engine $archs --arch "compute_$last" \
         --min-driver nvidia=$mindriver --variant cuda$cudamajor --platform linux-x86_64 --build-id "docker-source-maxwell-${ver}-cuda${cudafull}" --include SYSTEM-LIBS.txt --include 'libstrata_kq*' \
-        --include strata-vision --include 'licenses/*'; \
+        --include strata-vision --include 'licenses/*' --allow-stale-vision; \
     for d in /engine/*/; do python3 tools/packaging/package_engine.py --verify "$d"; python3 tools/packaging/binary_deps.py "$d"; done
 
 # MAXWELL: after the compile layers, so a strata_control or Terminal edit cannot throw the
