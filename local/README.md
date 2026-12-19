@@ -7,9 +7,15 @@ so pulling upstream changes in never conflicts with this folder — one known
 exception at the v0.2.30 sync, the root `.dockerignore` (upstream deleted it;
 see "What changed at the v0.2.30 sync").
 
-Status as of the v0.2.30 sync (2026-12-14): `maxwell.patch` is four hunks in
-four files, 82 lines; four of the old patch's nine hunks (all of the
-`CMakeLists.txt` ones) are **dropped, obsolete** — see below.
+Status as of the v0.2.34 sync (2026-12-18): `maxwell.patch` is still four hunks
+in four files, 82 lines — identical content re-anchored for v0.2.34 (the
+`vhead_bitplane.cu` hunks drifted +12, `setup.py` +58, `package_engine.py` +24;
+`device.cu` matched exactly). Four of the old patch's nine hunks (all of the
+`CMakeLists.txt` ones) remain **dropped, obsolete** — see below. Upstream grew a
+`maxwell_card()` / `maxwell_note()` pair in `terminal/setup.py` that quotes the
+#3218 M6000 report, but it is a warning only — the launch gate
+(`gpu_problem()`: `arch < 75 and not (sm60_card(arch) and experimental_sm60())`)
+still refuses arch 52 without hunk 3.
 
 ## How it works: the four gates a stock upstream still has
 
@@ -80,6 +86,28 @@ Upstream parts we no longer patch (they arrived upstream, or the code is gone):
   dies on the hunk whose file is not in the stage. Ubuntu's `patch` has no
   `--exclude`. Stage 2 (full context) applies the whole patch with `patch -p1`.
 
+## What changed at the v0.2.34 sync (2026-12-18)
+
+- Merged bare tag `v0.2.34` (eb6613fa6) over `v0.2.30` — upstream was 114
+  commits ahead of the fork's merge point; no conflicts at all this time (the
+  `.dockerignore` exception from the v0.2.30 sync is long settled).
+- All four gates are still required and unchanged; only line anchors drifted
+  (see Status above). Regenerated, round-trip-checked against a clean
+  `v0.2.34` archive with `patch -p1 --fuzz=0` and `git apply --check`.
+- `tools/docker/Dockerfile.src` is byte-identical between v0.2.30 and v0.2.34,
+  so `local/Dockerfile` only needed version references updated.
+- Upstream's biggest new CUDA surface since v0.2.30 is sm_80+-only PTX
+  (`cp.async`, `ldmatrix`, `mma.sync` s8/bf16/tf32, `__dp4a` in the q4lite /
+  qsa / dflash2 / gdn paths). Audited the changed `.cu/.cuh` files: these
+  arrive with `__CUDA_ARCH__ >= 610/700/800/890/900` branches and fallbacks
+  (q4lite routes every `__dp4a` through a `q4_dp4a` wrapper), and our build
+  line still keeps `BUILD_HY4=BUILD_INKLING=BUILD_LING32=BUILD_VISION=0`.
+  Confirmed by the full stage-1 compile below.
+- `terminal/setup.py` gained `maxwell_card()`/`maxwell_note()` (#3218): setup
+  tells Maxwell owners the engine must be built from source and quotes the
+  M6000 report (~22 t/s, 1-bit Qwen3.8-Flash-Next). Informational only —
+  hunk 3 stays.
+
 ## Sync flow (and how the fork stays updated on GitHub)
 
 GitHub's "Sync fork" button cannot be used: the fork carries commits upstream
@@ -110,7 +138,7 @@ reproducible; `main` moves ~100 commits a day.
     #    "Building for sm_52 (Maxwell)" warning), no compile
     docker build -f local/Dockerfile --target engine-build --build-arg COMPILE=0 .
     # 2. the real build (engine + Terminal + runtime image)
-    docker build -t strata-maxwell:0.2.30 -f local/Dockerfile \
+    docker build -t strata-maxwell:0.2.34 -f local/Dockerfile \
         --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
 
 Run with `local/compose.yml` (copy `local/compose.env.example` to `local/.env`,
@@ -138,6 +166,24 @@ What each failure means:
   kernel that is not arch-gated. Do not paper over it locally: post the exact
   file + error. `docs/OLDER_GPUS.md` invites Maxwell run reports, and upstream
   gates these paths properly elsewhere, so it is a one-liner for them.
+
+## Verified / not verified at the v0.2.34 sync
+
+Verified 2026-12-18 on a 4-core / 8 GB build box (no GPU), against the merged
+`sync-v0.2.34` tree — not on the card:
+
+- the four hunks apply with `patch -p1 --fuzz=0` on a clean `v0.2.34` archive
+  and with `git apply --check` (both the stage-1 subset and the whole patch);
+- `--build-arg COMPILE=0` config check completes in the CUDA 12.9.2 devel image;
+- the **whole image builds**: stage 1 compiles all objects for 52-real/52-virtual
+  (no ptxas breakage despite the 114 commits of new sm_80+ kernel code),
+  `package_engine.py` emits `0.1.84-linux-x86_64-cuda-cuda12` (946 MiB) and
+  `--verify` + the library-deps audit accept it; stage 2's `patch -p1` of the
+  Terminal applies; the runtime image's ELF audit resolves every library inside
+  the image.
+
+Not verified here (same as before): first start and decode on the card, and
+the Terminal's engine selection — the last step runs on the P52.
 
 ## Regenerate the patch after a sync that moved a hunk
 

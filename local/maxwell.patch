@@ -16,10 +16,10 @@ index 5c59554bc..a41f8ae79 100644
      constexpr int kMinCc = 75;
      const char* const kNeed = "7.5 or newer (RTX 20 / 30 / 40 / 50 series)";
 diff --git a/engine/src/kernels/cuda/vhead_bitplane.cu b/engine/src/kernels/cuda/vhead_bitplane.cu
-index d77b03edb..e7e6d0e7d 100644
+index 0f3da0e4c..127a23189 100644
 --- a/engine/src/kernels/cuda/vhead_bitplane.cu
 +++ b/engine/src/kernels/cuda/vhead_bitplane.cu
-@@ -443,6 +443,22 @@ __global__ void repack_q45_k_tiled_kernel(const uint8_t* __restrict__ src, uint2
+@@ -455,6 +455,22 @@ __global__ void repack_q45_k_tiled_kernel(const uint8_t* __restrict__ src, uint2
      }
  }
  
@@ -42,7 +42,7 @@ index d77b03edb..e7e6d0e7d 100644
  __global__ void vhead_prep_kernel(const Q81Block* __restrict__ xq, int n_in, int T,
                                    float* __restrict__ x_norm, float* __restrict__ x_norm_sb,
                                    float* __restrict__ x_sum, int32_t* __restrict__ d_max_lo,
-@@ -477,7 +493,7 @@ __global__ void vhead_prep_kernel(const Q81Block* __restrict__ xq, int n_in, int
+@@ -489,7 +505,7 @@ __global__ void vhead_prep_kernel(const Q81Block* __restrict__ xq, int n_in, int
          }
          x_sum[(size_t) t * nb32 + b] = (float) s * dx;
          const int grp = b / bpg;
@@ -52,10 +52,10 @@ index d77b03edb..e7e6d0e7d 100644
      __syncthreads();
      if (tid == 0) {
 diff --git a/terminal/setup.py b/terminal/setup.py
-index 6db9eadfc..8a117c923 100644
+index 3c048e6ee..024d50812 100644
 --- a/terminal/setup.py
 +++ b/terminal/setup.py
-@@ -2150,7 +2150,9 @@ def experimental_sm60() -> bool:
+@@ -2208,7 +2208,9 @@ def experimental_sm60() -> bool:
  
  
  def sm60_card(arch) -> bool:
@@ -67,10 +67,10 @@ index 6db9eadfc..8a117c923 100644
  
  def maxwell_card(arch) -> bool:
 diff --git a/tools/packaging/package_engine.py b/tools/packaging/package_engine.py
-index df72672fd..b51036171 100644
+index a927509e0..31a93dd67 100644
 --- a/tools/packaging/package_engine.py
 +++ b/tools/packaging/package_engine.py
-@@ -193,7 +193,8 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
+@@ -217,7 +217,8 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
          raise SystemExit(f"unknown backend {backend!r}")
      if backend != "cpu" and not archs:
          raise SystemExit(f"a {backend} package needs at least one --arch (sm_86, gfx1201, ...)")
