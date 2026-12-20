@@ -208,6 +208,31 @@ What each failure means:
   file + error. `docs/OLDER_GPUS.md` invites Maxwell run reports, and upstream
   gates these paths properly elsewhere, so it is a one-liner for them.
 
+## Verified / not verified at the v0.2.35 sync
+
+Verified 2026-12-19 on the 6-vCPU build VM (no GPU), against the merged
+`sync-v0.2.35` tree — not on the card:
+
+- the four hunks apply with `patch -p1 --fuzz=0` and with `git apply --check`
+  (whole patch and stage-1 subset) on the merged tree;
+- the **whole image builds** (`COMPILE=1`, `STRATA_COMMIT=ee4ec48af`): stage 1
+  compiles for 52-real/52-virtual (no ptxas breakage despite 595 commits of new
+  NemoChonk sm_70+ kernel code — those targets are never configured, both build
+  options default OFF), `package_engine.py` emits
+  `0.1.85-linux-x86_64-cuda-cuda12` and `--verify` + the library-deps audit
+  accept it; stage 2's `patch -p1` applies; the runtime ELF audit resolves
+  every library inside the image;
+- in-image audit: `strata --version` → `strata 0.2.35 (build 0.1.85)`,
+  `terminal/COMMIT` = `ee4ec48af` (the tree built), `BUILD.json` says
+  `archs: "52", vision_reader: cpu`, and the component carries `strata-vision`;
+- the tag's serve fixes work on the merged tree with the image's own bundled
+  Python: `serve.test_tool_calls_issues_10174_10203` +
+  `serve.test_parser_no_closers` → 29/29 OK, and the #10201 `done:` line with
+  request id + clock appears in that run.
+
+Not verified here (same as before): first start and decode on the card, and
+the Terminal's engine selection — the last step runs on the P52.
+
 ## Verified / not verified at the v0.2.34 sync
 
 Verified 2026-12-18 on a 4-core / 8 GB build box (no GPU), against the merged
