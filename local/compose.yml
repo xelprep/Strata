@@ -2,7 +2,7 @@
 #
 # This mirrors how the P52 (Lenovo + GTX Titan X 12 GB over eGPU) actually runs it:
 # host networking, one GPU, no memory cap. Every setting below is an entrypoint variable
-# of the v0.2.30 image (tools/docker/entrypoint.sh lists them; names match `strata launch`).
+# of the v0.2.35 image (tools/docker/entrypoint.sh lists them; names match `strata launch`).
 #
 #   cp local/compose.env.example local/.env   # put the key there, not in this file
 #   docker compose -f local/compose.yml --env-file local/.env up -d
@@ -15,7 +15,7 @@
 # Host needs: NVIDIA driver >= 575.51 (CUDA 12 engines) + NVIDIA Container Toolkit.
 services:
   strata:
-    image: ${STRATA_IMAGE:-strata-maxwell:0.2.30}
+    image: ${STRATA_IMAGE:-strata-maxwell:0.2.35}
     container_name: strata
     restart: always
 

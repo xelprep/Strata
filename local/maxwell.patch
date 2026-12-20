@@ -52,10 +52,10 @@ index 0f3da0e4c..127a23189 100644
      __syncthreads();
      if (tid == 0) {
 diff --git a/terminal/setup.py b/terminal/setup.py
-index 3c048e6ee..024d50812 100644
+index cd533eb1a..3f6e851da 100644
 --- a/terminal/setup.py
 +++ b/terminal/setup.py
-@@ -2208,7 +2208,9 @@ def experimental_sm60() -> bool:
+@@ -2223,7 +2223,9 @@ def experimental_sm60() -> bool:
  
  
  def sm60_card(arch) -> bool:

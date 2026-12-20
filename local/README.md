@@ -7,13 +7,14 @@ so pulling upstream changes in never conflicts with this folder — one known
 exception at the v0.2.30 sync, the root `.dockerignore` (upstream deleted it;
 see "What changed at the v0.2.30 sync").
 
-Status as of the v0.2.34 sync (2026-12-18): `maxwell.patch` is still four hunks
-in four files, 82 lines — identical content re-anchored for v0.2.34 (the
-`vhead_bitplane.cu` hunks drifted +12, `setup.py` +58, `package_engine.py` +24;
-`device.cu` matched exactly). Four of the old patch's nine hunks (all of the
-`CMakeLists.txt` ones) remain **dropped, obsolete** — see below. Upstream grew a
-`maxwell_card()` / `maxwell_note()` pair in `terminal/setup.py` that quotes the
-#3218 M6000 report, but it is a warning only — the launch gate
+Status as of the v0.2.35 sync (2026-12-19): `maxwell.patch` is still four hunks
+in four files, 82 lines, content unchanged — since v0.2.34 only the
+`terminal/setup.py` anchor drifted (+15); `device.cu`, `vhead_bitplane.cu` and
+`package_engine.py` were not touched upstream. Four of the old patch's nine
+hunks (all of the `CMakeLists.txt` ones) remain **dropped, obsolete** — see
+below. Upstream's
+`maxwell_card()` / `maxwell_note()` pair in `terminal/setup.py` (quoting the
+#3218 M6000 report) is still a warning only — the launch gate
 (`gpu_problem()`: `arch < 75 and not (sm60_card(arch) and experimental_sm60())`)
 still refuses arch 52 without hunk 3.
 
@@ -95,6 +96,33 @@ Upstream parts we no longer patch (they arrived upstream, or the code is gone):
   dies on the hunk whose file is not in the stage. Ubuntu's `patch` has no
   `--exclude`. Stage 2 (full context) applies the whole patch with `patch -p1`.
 
+## What changed at the v0.2.35 sync (2026-12-19)
+
+- Merged bare tag `v0.2.35` (1503ce9f3) over `v0.2.34` — upstream 595 commits
+  ahead, no conflicts (the fork delta is `local/` only).
+- ~95% of the delta is **NemoChonk** (a new Mistral-tekken engine family: ~100k
+  engine lines, INT8 / block-scaled expert kernels for sm_70+/sm_120/RDNA/Metal/
+  SYCL, serve dialect + tokenizer). Both options `STRATA_BUILD_NEMOCHONK` and
+  `STRATA_BUILD_NEMOCHONK_PACK` are **OFF** by default in `engine/CMakeLists.txt`:
+  the image compiles none of it, no new gate needed. The new `wmma` stubs below
+  sm_70 live inside those never-built files.
+- Non-NemoChonk engine changes are AMD/HIP (gfx11, hip_compat, RDNA defaults)
+  and a q4s pinned-tier retry on CUDA — none on our CUDA+GGUF decode path; no
+  non-NemoChonk `.cu` file changed at all.
+- Why sync anyway (same tag, serve layer): #10174 a tool call written right
+  behind prose inside reasoning is parsed as a call (was: plain text); #10203 a
+  call with no `</parameter>`/`</function>` closers is recovered (was: text,
+  turn stops); #10201 the `done:` line names who ended the request, why and
+  when, and a request that queued >2 s for the engine now logs its wait — the
+  n8n stall hunt's missing instrumentation; plus explicit `min_p: 0` reaches
+  the engine and `service_tier` from OpenAI-style clients is accepted.
+- Gates: content unchanged, 82 lines, `terminal/setup.py` re-anchored only
+  (+15). Round-trip verified on the merged tree: `patch -p1 --fuzz=0`,
+  `git apply --check` (whole patch and the stage-1 subset).
+- `tools/docker/Dockerfile.src` byte-identical v0.2.30 → v0.2.35, so
+  `local/Dockerfile` keeps version references only.
+- Engine version 0.1.84 → 0.1.85 (component `0.1.85-linux-x86_64-cuda-cuda12`).
+
 ## What changed at the v0.2.34 sync (2026-12-18)
 
 - Merged bare tag `v0.2.34` (eb6613fa6) over `v0.2.30` — upstream was 114
@@ -151,7 +179,7 @@ reproducible; `main` moves ~100 commits a day.
     #    "Building for sm_52 (Maxwell)" warning), no compile
     docker build -f local/Dockerfile --target engine-build --build-arg COMPILE=0 .
     # 2. the real build (engine + Terminal + runtime image)
-    docker build -t strata-maxwell:0.2.34 -f local/Dockerfile \
+    docker build -t strata-maxwell:0.2.35 -f local/Dockerfile \
         --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
 
 Run with `local/compose.yml` (copy `local/compose.env.example` to `local/.env`,
