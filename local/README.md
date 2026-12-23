@@ -7,10 +7,14 @@ so pulling upstream changes in never conflicts with this folder — one known
 exception at the v0.2.30 sync, the root `.dockerignore` (upstream deleted it;
 see "What changed at the v0.2.30 sync").
 
-Status as of the v0.2.35 sync (2026-12-19): `maxwell.patch` is still four hunks
-in four files, 82 lines, content unchanged — since v0.2.34 only the
-`terminal/setup.py` anchor drifted (+15); `device.cu`, `vhead_bitplane.cu` and
-`package_engine.py` were not touched upstream. Four of the old patch's nine
+Status as of the v0.2.39 sync (2026-12-22): `maxwell.patch` is **five hunks in
+five files, 106 lines**. The four original gates are unchanged in content — only
+the `terminal/setup.py` anchor drifted again (+18 since v0.2.35); `device.cu`,
+`vhead_bitplane.cu` and `package_engine.py` were not touched upstream. **Gate 5 is
+new and was forced by upstream**: 0.2.37 added
+`engine/src/kernels/cuda/qsa_attn_sm60.cuh`, whose `__hfma2` does not compile
+below sm_53 — the first upstream change since v0.2.30 that actually broke the
+sm_52 build. Four of the old patch's nine
 hunks (all of the `CMakeLists.txt` ones) remain **dropped, obsolete** — see
 below. Upstream's
 `maxwell_card()` / `maxwell_note()` pair in `terminal/setup.py` (quoting the
@@ -18,7 +22,7 @@ below. Upstream's
 (`gpu_problem()`: `arch < 75 and not (sm60_card(arch) and experimental_sm60())`)
 still refuses arch 52 without hunk 3.
 
-## How it works: the four gates a stock upstream still has
+## How it works: the five gates a stock upstream still has
 
 | File (v0.2.30 path) | What it admits | Why upstream still needs it |
 |---|---|---|
@@ -26,6 +30,7 @@ still refuses arch 52 without hunk 3.
 | `engine/src/kernels/cuda/vhead_bitplane.cu` | compiles `vhead_prep_kernel` below sm_60 | **found by the v0.2.30 build, 2026-12-14:** line 480 does `atomicAdd` on a `__shared__ double`, and `atomicAdd(double*)` needs sm_60 — nvcc: "no instance of overloaded function \"atomicAdd\" matches the argument list". Every other arch-sensitive path in this file is gated (`STRATA_VHEAD_SM80`), this one is not. The patch routes arch < 600 through the standard 64-bit `atomicCAS` loop: same IEEE adds, and that accumulator was already unordered across threads |
 | `terminal/setup.py` | `sm60_card()` admits arch 52 | it is the launch path's gate: `int(arch) < 75 and not (sm60_card(arch) and experimental_sm60())` refuses the card, so Control never selects the CUDA 12 engine for a Maxwell |
 | `tools/packaging/package_engine.py` | a `variant=cuda12` engine package may carry `sm_52` machine code | the #3503 feed guard refuses to package a cuda12 build without sm_60/61/70. Our image packages its own engine component, so the guard has to know sm_52 is deliberate. The guard's condition gained a `shape != LING32_SHAPE` clause since the old patch |
+| `engine/src/kernels/cuda/qsa_attn_sm60.cuh` (gate 5, needed from v0.2.37 on) | compiles the new Pascal GP100 attention TU for a Maxwell target | **found by the v0.2.39 build, 2026-12-22:** `cuda_fp16.h` declares `__hfma2` only for `__CUDA_ARCH__ >= 530`, and `qsa_decode_attn.cu` includes this file unconditionally → nvcc `error: identifier "__hfma2" is undefined` at 5 sites. The file is the sm_60 opt-in decode path (`STRATA_ATTN_SM60_HFMA2=1` / `..._HYBRID=1`), which this card never takes, so the gate gives arch < 530 a float-emulated `__hfma2` and every half-precision card keeps upstream's own instruction. First upstream change since v0.2.30 that broke the sm_52 compile |
 
 Upstream parts we no longer patch (they arrived upstream, or the code is gone):
 
@@ -95,6 +100,65 @@ Upstream parts we no longer patch (they arrived upstream, or the code is gone):
   upstream change does not recompile the engine), and a whole-file `patch -p1`
   dies on the hunk whose file is not in the stage. Ubuntu's `patch` has no
   `--exclude`. Stage 2 (full context) applies the whole patch with `patch -p1`.
+
+## What changed at the v0.2.39 sync (2026-12-22)
+
+- Merged bare tag `v0.2.39` (4258c7b21) over `v0.2.35`: **196 commits, 1267
+  files, +376,760 / −21,702**, no conflicts (tags `v0.2.36`, `v0.2.36.1`,
+  `v0.2.37`, `v0.2.38`, `v0.2.39` all fetched; upstream's release pages carry no
+  notes, so the compare diff is the changelog).
+- **Engine 0.1.85 → 0.1.91** (component `0.1.91-linux-x86_64-cuda-cuda12`).
+- **Gate 5 was forced** (see the table): 0.2.37's `qsa_attn_sm60.cuh` broke the
+  sm_52 compile. Without it the full stage-1 build stops at
+  `qsa_decode_attn.cu.o` with `identifier "__hfma2" is undefined` (5 sites). A
+  static scan says this is the only new file exposing half2 arithmetic below
+  sm_53 — `q4s_expert.cu`, `iq_kernels.cu`, `moe_p1a.cu` and
+  `qsa_prompt_attn.cu` all sit inside `__CUDA_ARCH__ >= 750/800` branches.
+- **Why the tag is worth taking** (all serve-side, model-family-agnostic, so it
+  applies to our `qwen3.8-flash-next` route):
+  - `WrittenCalls` (`serve/frontend.py`, 0.2.37, on by default): keeps the exact
+    text and the written order of a model's tool-call argument values
+    (`True` vs `true`, `1.50`, `{"a":1}`) and re-renders history with them, so a
+    multi-turn tool conversation stops drifting from what the model wrote.
+  - OutputParser closing-think-tag hardening: a quoted, backtick-fenced or
+    fenced-code closing tag inside reasoning no longer ends reasoning, a real
+    special closing token ends it immediately, and `<tool_call>` inside
+    reasoning no longer hijacks a call (#10639); plus closing-tag stub and
+    markup-retry fixes.
+  - `reasoning_loop_recovery` extended: repeated-reasoning detection wraps up the
+    thinking, resumes it with the low-effort instruction, or ends as `length` —
+    and the new line "the reply reached max tokens while still thinking, so it
+    has no answer: a thinking budget (`reasoning_budget_tokens`)" is exactly the
+    advice our `finish_reason: length` with zero content symptom needs.
+  - `serve/server_parts/openai_api.py`: the streamed tool-call merge no longer
+    concatenates strings per chunk (O(N) part lists) — matters for long
+    escape-heavy argument payloads.
+  - Vision: `all_cached(..., strict=True)` (#10715) validates **every** picture
+    before starting the encoder, so a bad `data:` URL is a 400 instead of a
+    reader start; `has_vision()` reporting fix; `lazy_load` allowed with vision;
+    `IMAGES_GPU_ENCODER_MIN_VRAM_GB = 23.0` now encodes the "12–16 GB card gets
+    the CPU encoder" rule we already ship.
+  - Serving visibility: per-slot `RESUME` prefill progress and admission retry
+    across busy slots (extends 0.2.35's #10201 queue-wait logging).
+  - **`prometheus.py` fixes a gauge that was misleading us**: at 0.2.35
+    `strata_slots{state="generating"}` counted only `idle`/`reading`/`generating`
+    while `server.py` also reports slots in state `decoding`, so the board saw
+    zero active decode. 0.2.39 counts `("generating", "decoding")`.
+  - Robustness: `lifeline.py` no longer dies on a locale that prints high bytes,
+    `oomd_pacer.py` understands container/cgroup pressure, SSE/poll recovery
+    hardened, `structured.py` JSON-Pointer `$ref` fix (URL-decode + array index),
+    `continue_final_message` and `preserve_thinking` passthrough.
+- **No value for us, and none of it is compiled:** the NemoChonk/ncx family and
+  its DMTP-5 drafting defaults (RTX 5090 / RTX PRO 6000 / RDNA4 only),
+  Muse-Glimmer, DeepSeek-V4.1-Flash, SYCL/Metal/HIP/RDNA kernel work, Fast
+  Partial-MTP, and the new Pascal/Volta DP4A kernels (sm_60/61/70 — Maxwell is
+  excluded). The new `engine/src/backends/cuda/provider.hpp` arch table knows
+  `Tuning::maxwell` but gates its route tables on cc 120 / 170 SMs: a Maxwell
+  classification, not a Maxwell route.
+- Unchanged in this window, so nothing else in the port moved:
+  `tools/docker/Dockerfile.src` (byte-identical v0.2.30 → v0.2.39),
+  `tools/docker/entrypoint.sh` (our `MODEL`/`FAMILY`/`CONTEXT`/`VISION` contract),
+  `engine/src/core/arch_defaults.cpp`, and `terminal/serve/chat_template.jinja`.
 
 ## What changed at the v0.2.35 sync (2026-12-19)
 
@@ -179,7 +243,7 @@ reproducible; `main` moves ~100 commits a day.
     #    "Building for sm_52 (Maxwell)" warning), no compile
     docker build -f local/Dockerfile --target engine-build --build-arg COMPILE=0 .
     # 2. the real build (engine + Terminal + runtime image)
-    docker build -t strata-maxwell:0.2.35 -f local/Dockerfile \
+    docker build -t strata-maxwell:0.2.39 -f local/Dockerfile \
         --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
 
 Run with `local/compose.yml` (copy `local/compose.env.example` to `local/.env`,
@@ -207,6 +271,45 @@ What each failure means:
   kernel that is not arch-gated. Do not paper over it locally: post the exact
   file + error. `docs/OLDER_GPUS.md` invites Maxwell run reports, and upstream
   gates these paths properly elsewhere, so it is a one-liner for them.
+
+## Verified / not verified at the v0.2.39 sync
+
+Verified 2026-12-22 on the 6-vCPU build VM (no GPU), against the merged
+`sync-v0.2.39` tree — not on the card:
+
+- the **five** hunks apply with `patch -p1 --dry-run --fuzz=0` and with
+  `git apply --check` (whole patch and stage-1 subset) on a clean `v0.2.39`
+  worktree; the only drift is the `terminal/setup.py` hunk (+18);
+- `--build-arg COMPILE=0` config check is green: patch applied,
+  "Building for sm_52 (Maxwell)", `Strata: CUDA enabled, arch 52-real;52-virtual`;
+- **the gate-5 failure and its fix were both reproduced**: without it the compile
+  stops at `FAILED: CMakeFiles/strata_kernels.dir/src/kernels/cuda/qsa_decode_attn.cu.o`
+  with `qsa_attn_sm60.cuh(224|233|267|360|368): error: identifier "__hfma2" is
+  undefined`; with it, `ninja -k 0 -C build strata` (keep going, to enumerate
+  every other arch-52 break) finishes **exit 0 with no FAILED line and no error**;
+- the **whole image builds** with gate 5 in `local/maxwell.patch` (`COMPILE=1`):
+  `package_engine.py` emits `0.1.91-linux-x86_64-cuda-cuda12`, `--verify` and the
+  library-deps audit accept it ("libraries of
+  /opt/strata/components/engine/0.1.91-linux-x86_64-cuda-cuda12/ resolve inside
+  this image"), the CPU vision tower builds in the same stage, and the image
+  tags as `strata-maxwell:0.2.39`;
+- the tag's serve fixes work on the merged tree with the image's own bundled
+  Python — 134/134 OK (`test_tool_corpus`, `test_tool_call_envelope`,
+  `test_tool_format`, `test_quoted_call_values`, `test_closing_tag_stub`,
+  `test_parser_think_end_quotes`, `test_parser_track`, `test_tool_markup_retry`,
+  `test_tool_result_names`, `test_think_eos_ban`, `test_reasoning_loop_recovery`),
+  157 OK / 1 skipped (`test_admit_order`, `test_admit_retry`,
+  `test_parallel_yield`, `test_coalesce_cold_only`, `test_resume_progress`,
+  `test_vision_elastic`, `test_vision_tool_image`, `test_has_vision`,
+  `test_images`, `test_exif_orientation`, `test_monitor`), and
+  `test_server` + `test_responses` + `test_frontend` = 630 with one failure that
+  is a **mount artifact, not a code failure**: `VisionTempFiles` needs a writable
+  CWD for `Vision.work_dir()`'s space-free fallback, and the read-only mount
+  denied it — the same tests are OK against a writable copy (32 OK). Run serve
+  tests from a copied, writable `terminal/`, not a `:ro` mount.
+
+Not verified here (same as before): first start and decode on the card, and
+the Terminal's engine selection — the last step runs on the P52.
 
 ## Verified / not verified at the v0.2.35 sync
 
@@ -253,14 +356,15 @@ the Terminal's engine selection — the last step runs on the P52.
 
 ## Regenerate the patch after a sync that moved a hunk
 
-    # edit the four files by hand against the new checkout (see the table above), then:
+    # edit the five files by hand against the new checkout (see the table above), then:
     git --no-pager diff -- engine/src/core/device.cu engine/src/kernels/cuda/vhead_bitplane.cu \
-        terminal/setup.py tools/packaging/package_engine.py > local/maxwell.patch
+        terminal/setup.py tools/packaging/package_engine.py engine/src/kernels/cuda/qsa_attn_sm60.cuh \
+        > local/maxwell.patch
     git checkout -- engine/src/core/device.cu engine/src/kernels/cuda/vhead_bitplane.cu \
-        terminal/setup.py tools/packaging/package_engine.py
-    patch -p1 --dry-run --fuzz=0 < local/maxwell.patch     # four "checking file" lines, exit 0
+        terminal/setup.py tools/packaging/package_engine.py engine/src/kernels/cuda/qsa_attn_sm60.cuh
+    patch -p1 --dry-run --fuzz=0 < local/maxwell.patch     # five "checking file" lines, exit 0
 
-Make **all four** edits before exporting the diff and reset only afterwards:
+Make **all five** edits before exporting the diff and reset only afterwards:
 exporting between edits silently yields a partial patch (happened 2026-12-14 — a
 46-line patch that had lost the `vhead_bitplane.cu` hunk).
 

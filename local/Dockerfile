@@ -1,6 +1,6 @@
 # Strata, built FROM SOURCE for an NVIDIA Maxwell card (compute capability 5.2, sm_52).
 # This is local/Dockerfile on the xelprep/Strata fork: a port of upstream's
-# tools/docker/Dockerfile.src at v0.2.35 (unchanged since v0.2.30) with the Maxwell deltas
+# tools/docker/Dockerfile.src at v0.2.39 (unchanged since v0.2.30) with the Maxwell deltas
 # marked "# MAXWELL:".
 # Compare with upstream on the next sync:  diff -u tools/docker/Dockerfile.src local/Dockerfile
 #
@@ -8,7 +8,7 @@
 # across x86-64 hosts with AVX2, so a build on a plain PC works too):
 #
 #   git pull
-#   docker build -t strata-maxwell:0.2.35 -f local/Dockerfile \
+#   docker build -t strata-maxwell:0.2.39 -f local/Dockerfile \
 #       --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
 #
 # Fast sanity check (configures the tree, applies the patch, no compile — a few minutes):
@@ -25,7 +25,7 @@
 #
 # Run: host needs an NVIDIA driver >= 575.51 (CUDA 12 engines) and the NVIDIA Container Toolkit.
 #   docker run --rm --gpus all -p 127.0.0.1:8080:8080 --ulimit memlock=-1 --shm-size 2g --stop-timeout 120 \
-#            -v strata-data:/data -e MODEL=IQ3_S -e FAMILY=qwen -e CONTEXT=262144 -e API_KEY=*** strata-maxwell:0.2.35
+#            -v strata-data:/data -e MODEL=IQ3_S -e FAMILY=qwen -e CONTEXT=262144 -e API_KEY=*** strata-maxwell:0.2.39
 
 ARG CUDA_IMAGE=nvidia/cuda:12.9.2-devel-ubuntu24.04
 ARG RUNTIME_BASE=ubuntu:24.04
