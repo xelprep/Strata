@@ -15,6 +15,32 @@ index 5c59554bc..a41f8ae79 100644
  #else
      constexpr int kMinCc = 75;
      const char* const kNeed = "7.5 or newer (RTX 20 / 30 / 40 / 50 series)";
+diff --git a/engine/src/kernels/cuda/qsa_attn_sm60.cuh b/engine/src/kernels/cuda/qsa_attn_sm60.cuh
+index 9d4ebf8e9..e02ed40a3 100644
+--- a/engine/src/kernels/cuda/qsa_attn_sm60.cuh
++++ b/engine/src/kernels/cuda/qsa_attn_sm60.cuh
+@@ -23,6 +23,21 @@
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ 
++// MAXWELL PORT GATE 5 (sm_52): CUDA's cuda_fp16.h declares __hfma2 only for
++// __CUDA_ARCH__ >= 530, so this file (added upstream in 0.2.37) does not compile
++// for a Maxwell target - the "no native half-precision arithmetic" of
++// docs/OLDER_GPUS.md for sm_52.  What lives here is the GP100 (sm_60) opt-in
++// decode attention (STRATA_ATTN_SM60_HFMA2=1 / STRATA_ATTN_SM60_HYBRID=1), which
++// this card never takes: emulate the single missing intrinsic so the TU builds,
++// and every card CUDA calls half-precision keeps upstream's own instruction.
++#if !defined(__HIPCC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 530
++__device__ __forceinline__ __half2 strata_emul_hfma2(__half2 a, __half2 b, __half2 c) {
++    const float2 fa = __half22float2(a), fb = __half22float2(b), fc = __half22float2(c);
++    return __floats2half2_rn(fmaf(fa.x, fb.x, fc.x), fmaf(fa.y, fb.y, fc.y));
++}
++#define __hfma2(a, b, c) strata_emul_hfma2((a), (b), (c))
++#endif
++
+ #include <cfloat>
+ #include <cmath>
+ #include <cstdint>
 diff --git a/engine/src/kernels/cuda/vhead_bitplane.cu b/engine/src/kernels/cuda/vhead_bitplane.cu
 index 0f3da0e4c..127a23189 100644
 --- a/engine/src/kernels/cuda/vhead_bitplane.cu
@@ -52,10 +78,10 @@ index 0f3da0e4c..127a23189 100644
      __syncthreads();
      if (tid == 0) {
 diff --git a/terminal/setup.py b/terminal/setup.py
-index cd533eb1a..3f6e851da 100644
+index 347f00cf2..8286af3e3 100644
 --- a/terminal/setup.py
 +++ b/terminal/setup.py
-@@ -2223,7 +2223,9 @@ def experimental_sm60() -> bool:
+@@ -2245,7 +2245,9 @@ def experimental_sm60() -> bool:
  
  
  def sm60_card(arch) -> bool:
@@ -80,27 +106,3 @@ index a927509e0..31a93dd67 100644
          # #3503: the cuda12 package is what the feed and docs/DOCKER.md offer to GTX 10 / P100 / V100; one built for
          # sm_75 and up starts a restart loop on those cards ("this PC's GPU is sm_60")
          # (not for the Ling-3.2-Air engine: it is built for Turing (sm_75) and newer, so its CUDA 12 package has no Pascal / Volta card to restart-loop on)
---- a/engine/src/kernels/cuda/qsa_attn_sm60.cuh
-+++ b/engine/src/kernels/cuda/qsa_attn_sm60.cuh
-@@ -22,6 +22,21 @@
- 
- #include <cuda_fp16.h>
- #include <cuda_runtime.h>
-+
-+// MAXWELL PORT GATE 5 (sm_52): CUDA's cuda_fp16.h declares __hfma2 only for
-+// __CUDA_ARCH__ >= 530, so this file (added upstream in 0.2.37) does not compile
-+// for a Maxwell target - the "no native half-precision arithmetic" of
-+// docs/OLDER_GPUS.md for sm_52.  What lives here is the GP100 (sm_60) opt-in
-+// decode attention (STRATA_ATTN_SM60_HFMA2=1 / STRATA_ATTN_SM60_HYBRID=1), which
-+// this card never takes: emulate the single missing intrinsic so the TU builds,
-+// and every card CUDA calls half-precision keeps upstream's own instruction.
-+#if !defined(__HIPCC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 530
-+__device__ __forceinline__ __half2 strata_emul_hfma2(__half2 a, __half2 b, __half2 c) {
-+    const float2 fa = __half22float2(a), fb = __half22float2(b), fc = __half22float2(c);
-+    return __floats2half2_rn(fmaf(fa.x, fb.x, fc.x), fmaf(fa.y, fb.y, fc.y));
-+}
-+#define __hfma2(a, b, c) strata_emul_hfma2((a), (b), (c))
-+#endif
- 
- #include <cfloat>
- #include <cmath>
