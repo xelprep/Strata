@@ -7,14 +7,22 @@ so pulling upstream changes in never conflicts with this folder — one known
 exception at the v0.2.30 sync, the root `.dockerignore` (upstream deleted it;
 see "What changed at the v0.2.30 sync").
 
-Status as of the v0.2.39 sync (2026-12-22): `maxwell.patch` is **five hunks in
-five files, 106 lines**. The four original gates are unchanged in content — only
-the `terminal/setup.py` anchor drifted again (+18 since v0.2.35); `device.cu`,
-`vhead_bitplane.cu` and `package_engine.py` were not touched upstream. **Gate 5 is
-new and was forced by upstream**: 0.2.37 added
-`engine/src/kernels/cuda/qsa_attn_sm60.cuh`, whose `__hfma2` does not compile
-below sm_53 — the first upstream change since v0.2.30 that actually broke the
-sm_52 build. Four of the old patch's nine
+Status as of the v0.2.41 sync (2026-12-24): `maxwell.patch` is **five hunks in
+five files, 108 lines**. All five gates are unchanged in content — only the
+`terminal/setup.py` anchor drifted again (+22 since v0.2.39); `device.cu`,
+`vhead_bitplane.cu`, `package_engine.py` and `qsa_attn_sm60.cuh` were not touched
+by upstream in 0.2.40/0.2.41. Upstream closed one defect this port carried by
+hand: `tools/docker/Dockerfile.src` now passes the `$ORIGIN` install-RUNPATH
+flags itself (#11124). Upstream's
+`maxwell_card()` / `maxwell_note()` pair in `terminal/setup.py` (quoting the
+#3218 M6000 report) is still a warning only — the launch gate
+(`gpu_problem()`: `arch < 75 and not (sm60_card(arch) and experimental_sm60())`)
+still refuses arch 52 without hunk 3.
+
+Gate 5 (forced by upstream at 0.2.37: `engine/src/kernels/cuda/qsa_attn_sm60.cuh`,
+whose `__hfma2` does not compile below sm_53 — the first upstream change since
+v0.2.30 that actually broke the sm_52 build) is still required and unchanged.
+Four of the old patch's nine
 hunks (all of the `CMakeLists.txt` ones) remain **dropped, obsolete** — see
 below. Upstream's
 `maxwell_card()` / `maxwell_note()` pair in `terminal/setup.py` (quoting the
@@ -100,6 +108,72 @@ Upstream parts we no longer patch (they arrived upstream, or the code is gone):
   upstream change does not recompile the engine), and a whole-file `patch -p1`
   dies on the hunk whose file is not in the stage. Ubuntu's `patch` has no
   `--exclude`. Stage 2 (full context) applies the whole patch with `patch -p1`.
+
+## What changed at the v0.2.41 sync (2026-12-24)
+
+- Merged bare tag `v0.2.41` (b931c3063) over `v0.2.39`: **81 commits, 253 files,
+  +27,722 / −2,855** (0.2.40 in between was a DeepSeek-catalog hotfix that kept
+  the 0.1.91 engine). No conflicts; `maxwell.patch` still applied at fuzz 0 with
+  one anchor drift (`setup.py` +22), regenerated mechanically.
+- **Engine 0.1.91 → 0.1.93** (`project(strata VERSION 0.1.93)` in
+  `engine/CMakeLists.txt`).
+- **Upstream closed one defect this port reports** (the RPATH item in "gates we
+  report"): `tools/docker/Dockerfile.src` now passes
+  `-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN'` itself
+  (#11124). Our Dockerfile keeps the third flag (`SKIP_BUILD_RPATH=OFF`); the
+  packaging check has never complained with all three.
+- **Engine wins that reach our geometry build** (flash_next core/program paths,
+  not the model families we never compile):
+  - **Unified startup pass (#11036)**, on by default (`STRATA_UNIFIED_STARTUP=0`
+    kills it): one whole-layer drive read feeds the GPU expert cache *and* the
+    RAM complement during `pin_cache_complement`, instead of two full passes.
+    Its gate (single GPU, unbuffered file tier, resident RAM experts, profile
+    fill, no stages) matches this deployment exactly, so every llamaswap restart
+    pays one load pass instead of two (~7 s claimed on newer cards).
+  - **PCIe link probe wake-up (#10852)**: `probe_pcie_h2d_gbps` pumps a 256 MiB
+    DMA train when a cold link reads < 10 GB/s, instead of idly sleeping while
+    ASPM/P8 keeps the link downclocked. The probe's reading steers hybrid
+    expert scheduling, so this matters on an eGPU link.
+  - **Mid-PCIe hybrid threshold (#11104)**: on 10–20 GB/s links the CPU-pool
+    self-calibration now demands `link >= 1.50 × cpu_gbs` before dropping to
+    pure-DMA, keeping a competitive CPU pool in hybrid decode instead of
+    surrendering to a bare DMA-only path.
+  - **SSD conversation-spill watchdog (#11116)**: multi-GB parked-conversation
+    writes/flushes report progress to the serve watchdog instead of timing out
+    at 60 s (foreground spills and requests waiting on `spill_writer` only).
+  - **`--spec` drafter pin honored even when base args omit `--spec`** (#11127).
+  - **dflash2 QSA selection row staging (#10809)**: the drafter now copies a
+    cross-device QSA row into its own buffer and clamps `sel_cap` to 2064; on a
+    single GPU the row is detected as local and used directly, so behavior is
+    unchanged here apart from +8 KB of drafter VRAM.
+  - **STRATA_L3_PF auto-off on mixed hybrid P+E CPU pools (#11117)** — no effect
+    on a uniform-core P52 (classification only).
+- **Serve wins**: raw-prompt **`POST /v1/completions`** (#11115, streaming +
+  non-streaming, SSE error frames covered by `test_stream_errors`) — note the
+  legacy `/completion` lane is still hy4-flash-only by design, so a drafting-on
+  Maxwell deployment still 404s there and `/v1/completions` is the raw lane now;
+  run-config `max_tokens` as a published default answer cap in `/v1/models` +
+  `/props` (#11113, unset here = no change); `engine_binary()` expands
+  `component:` references so feature probes read the real binary (#11095);
+  `--prompt-cache-spread` no longer injected into shape engines (#11110/#11095);
+  BYIELD skipped only for Glimmer (#10851); OpenCC opt-in output filter, web-UI
+  redesign, tool-name collision guards — all serve-layer, no engine requirement.
+- **Zero value here (not compiled, other model families)**: everything under the
+  "Qwen4 engine 0.1.93" headline is `strata-q4-lite` (Qwen4-35B-A3B) packaging +
+  its AMD/Intel/Metal kernels; Muse-Glimmer (incl. its new sm_70/sm_86 CUDA
+  TUs, aspect-ratio vision, Volta speedups), NemoChonk, DeepSeek-V4.1-Flash,
+  SYCL/Metal/HIP trees. `STRATA_BUILD_GLIMMER` (and the NemoChonk options) stay
+  **OFF** in `engine/CMakeLists.txt`, so those new `.cu`/`.cuh` files never enter
+  our build; the vision tower diff is HIP/Windows link flags + a `--help` string
+  (CPU tower unchanged). The sm_86 `STRATA_PF_GEMM_W8A8` opt-in removal (#10804)
+  sits in the sm_86 default block — Maxwell defaults untouched.
+- **Watch item for the card**: unified startup is new engine behavior on our
+  exact gate; if load or residency looks wrong, set `STRATA_UNIFIED_STARTUP=0`
+  in the run config to restore the 0.2.39 two-pass flow (per-launch kill switch,
+  no rebuild). Also compare `/metrics.engine` `pcie_frac` + `expert_cache_mib`
+  + `arena_mib` against the 0.2.39 values after the bump: the probe/hybrid
+  changes (#10852/#11104) steer CPU-vs-DMA expert scheduling from the link
+  reading, so a shift there is expected, not a regression.
 
 ## What changed at the v0.2.39 sync (2026-12-22)
 
@@ -243,7 +317,7 @@ reproducible; `main` moves ~100 commits a day.
     #    "Building for sm_52 (Maxwell)" warning), no compile
     docker build -f local/Dockerfile --target engine-build --build-arg COMPILE=0 .
     # 2. the real build (engine + Terminal + runtime image)
-    docker build -t strata-maxwell:0.2.39 -f local/Dockerfile \
+    docker build -t strata-maxwell:0.2.41 -f local/Dockerfile \
         --build-arg STRATA_COMMIT=$(git rev-parse HEAD) .
 
 Run with `local/compose.yml` (copy `local/compose.env.example` to `local/.env`,
@@ -271,6 +345,66 @@ What each failure means:
   kernel that is not arch-gated. Do not paper over it locally: post the exact
   file + error. `docs/OLDER_GPUS.md` invites Maxwell run reports, and upstream
   gates these paths properly elsewhere, so it is a one-liner for them.
+
+## Verified / not verified at the v0.2.41 sync (2026-12-24, on the 6-vCPU VM — not on the card)
+
+Verified:
+
+- `patch -p1 --dry-run --fuzz=0` → five `checking file` lines, exit 0 (only the
+  `setup.py` hunk offset, +22); `git apply --check` (whole patch) and the
+  stage-1 subset (`--include='engine/*' --include='tools/*'`) both clean on a
+  clean merged tree; patch regenerated mechanically from the merged tree
+  (108 lines, 6 hunks).
+- Config check (`--build-arg COMPILE=0`): `-- Strata: CUDA enabled,
+  arch 52-real;52-virtual` + the "Building for sm_52 (Maxwell)" warning.
+- Engine compile for arch 52: `ninja -k 0 -C build strata` inside the config-check
+  stage → 153/153 targets, exit 0, zero failures (only nvcc #177-D
+  unused-function warnings in `iq_kernels.cu`). The changed risky TUs
+  (`iq_kernels.cu`, `i8_expert.cuh`) are comment-only diffs; all new
+  Glimmer/NemoChonk/dsv41 CUDA TUs are behind `STRATA_BUILD_GLIMMER=OFF` and
+  friends, so they never enter the compile.
+- Full image `strata-maxwell:0.2.41` (exit 0): component
+  `0.1.93-linux-x86_64-cuda-cuda12` with `strata` + `strata-vision` +
+  `BUILD.json {"version": "0.1.93", "archs": "52", "vision_reader": "cpu"}`,
+  `package_engine.py --verify` + `binary_deps.py` pass per component dir, and the
+  stage-2 ldd loop resolves every ELF inside the image.
+  `/opt/strata/terminal/COMMIT` = `7d74f2a32…` (the tree built legitimately
+  predates the docs-only commit that names this sync).
+- Serve tests on the merged tree (writable copy of `terminal/`, previous image's
+  bundled python): `test_server` 542 OK (1 skipped), `test_responses` 79 OK
+  (1 skipped), `test_frontend` 44 OK; the tool/parser/reasoning group
+  (`test_tool_args_as_written`, `test_native_tool_parser`,
+  `test_parser_bare_reasoning_call`, `test_parser_inline_reasoning_call`,
+  `test_parser_think_end_quotes`, `test_reasoning_loop_recovery`,
+  `test_reasoning_rescue`, `test_reasoning_tools`, `test_restore_reasoning`) and
+  the delta's own files (`test_stream_errors` incl. the new `/v1/completions`
+  SSE cases, `test_parallel_yield`, `test_pass2_serve_fixes`,
+  `test_dsv41_parallel`, `test_opencc_filter`, `test_shape_prompt_cache_spread`,
+  `test_engine_binary`, `test_web_*`, `test_has_vision`) — ~760 tests green in
+  total across 26 modules.
+- Two failures, neither ours:
+  1. `test_dsv41_1214::test_kind_auto_wires_engram_dspark_and_vision_mode` →
+     `ModuleNotFoundError: strata_tokenizer` — the test needs the DeepSeek
+     tokenizer component, which this image does not build. Packaging artifact of
+     running a dsv41 test in a Maxwell/qwen image, reproduced identically with
+     the runtime image's own bundled python.
+  2. `test_monitor::test_page_and_relative_assets_are_served` →
+     `assertNotIn("innerHTML", script)` fails because the 0.2.41 Web-UI redesign
+     put a *static* `b.innerHTML = '<span class="row">…'` scaffold at
+     `terminal/serve/web/monitor.js:89`. Genuine upstream test failure at their
+     own tag (the same assertion still sits in `test_monitor.py:243` on upstream
+     `main`, 11 commits past the release). Web-UI only; our API lanes are
+     unaffected. Worth reporting upstream.
+
+Not verified (needs the card):
+
+- No on-card run: load/startup behavior of the unified startup pass (#11036),
+  the PCIe probe wake-up (#10852) and the mid-PCIe hybrid threshold (#11104) on
+  the eGPU link; decode/prefill deltas vs the 0.2.39 image (controlled A/B = flip
+  `STRATA_IMAGE` and re-run `scripts/stream_probe.py`).
+- `/v1/completions` (#11115) answering on the live server, and that
+  `/health images:false` / `modalities.vision false` stay as the owner intends
+  with `VISION=off`.
 
 ## Verified / not verified at the v0.2.39 sync
 
